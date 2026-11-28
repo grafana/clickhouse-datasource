@@ -217,6 +217,9 @@ function escapeForOuterFilterLiteral(value: string): string {
 // `table.MapCol['key']`. The bracket content is a ClickHouse string-literal
 // body (quotes and backslashes pre-escaped with `\`).
 const BRACKET_MAP_ACCESS = /^(?:([^.[\]']+)\.)?([^.[\]']+)\['((?:[^'\\]|\\.)*)'\]$/;
+// The same key without a table prefix: every dot before the bracket belongs to
+// the column name.
+const UNQUALIFIED_BRACKET_MAP_ACCESS = /^([^[\]']+)\['((?:[^'\\]|\\.)*)'\]$/;
 
 // Inverse of the ClickHouse string-literal escaping applied when the key was
 // minted: `\X` → `X`.
@@ -288,9 +291,9 @@ function escapeKey(
   // handled without consulting mapColumns, so saved filters render
   // correctly on a fresh dashboard load, before getTagKeys has populated
   // the Map-column cache.
-  const bracketed = s.match(BRACKET_MAP_ACCESS);
+  const bracketed = s.match(tableQualified ? BRACKET_MAP_ACCESS : UNQUALIFIED_BRACKET_MAP_ACCESS)?.slice(-2);
   if (bracketed) {
-    const [, , mapCol, literalKey] = bracketed;
+    const [mapCol, literalKey] = bracketed;
     const mapKey = unescapeCHStringLiteral(literalKey);
     if (isJSON) {
       return buildJSONAccessForOuterFilter(mapCol, mapKey);
@@ -301,7 +304,7 @@ function escapeKey(
   // Stateless JSON path form minted by getTagKeys (`col.`seg``): the backtick
   // form is itself the signal, so it renders with no column cache (mirrors the
   // Map bracket form above).
-  const jsonKey = parseJSONAdhocKey(s);
+  const jsonKey = parseJSONAdhocKey(s, tableQualified);
   if (jsonKey) {
     return buildJSONAccessForOuterFilter(jsonKey.column, jsonKey.path);
   }

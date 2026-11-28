@@ -68,18 +68,27 @@ export function mintJSONAdhocKey(baseText: string, path: string): string {
 // path segments. The segment body allows escaped chars so a `\`` can't end the
 // match early.
 const JSON_ADHOC_KEY = /^(?:([^.`]+)\.)?([^.`]+)((?:\.`(?:[^`\\]|\\.)*`)+)$/;
+// The same key without a table prefix: every dot before the first backtick
+// segment belongs to the column name.
+const UNQUALIFIED_JSON_ADHOC_KEY = /^([^`]+?)((?:\.`(?:[^`\\]|\\.)*`)+)$/;
 
 /**
  * Parse a key minted by `mintJSONAdhocKey` back into `{ table, column, path }`.
  * Returns `undefined` for keys not in the backtick JSON form (Map bracket, bare
  * column, legacy dotted), so callers can fall through to the existing handling.
+ * Without `tableQualified`, the key has no table prefix and the column name may
+ * have dots.
  */
-export function parseJSONAdhocKey(s: string): { table?: string; column: string; path: string } | undefined {
-  const m = s.match(JSON_ADHOC_KEY);
+export function parseJSONAdhocKey(
+  s: string,
+  tableQualified = true
+): { table?: string; column: string; path: string } | undefined {
+  const m = s.match(tableQualified ? JSON_ADHOC_KEY : UNQUALIFIED_JSON_ADHOC_KEY);
   if (!m) {
     return undefined;
   }
-  const [, table, column, pathSegments] = m;
+  const table = tableQualified ? m[1] : undefined;
+  const [column, pathSegments] = m.slice(-2);
   const segments = [...pathSegments.matchAll(/`((?:[^`\\]|\\.)*)`/g)].map((seg) => unescapeJSONPathSegment(seg[1]));
   return { table, column, path: segments.join('.') };
 }

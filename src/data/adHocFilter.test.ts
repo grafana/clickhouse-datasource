@@ -920,6 +920,37 @@ describe('AdHocManager', () => {
       expect(ahm.buildFilterString(filters, false)).toEqual(" labels[\\'app\\'] = \\'web\\' ");
     });
 
+    it('keeps the dots of a Map column name in a bracketed key (#2398)', () => {
+      const ahm = new AdHocFilter();
+      const filters = [{ key: "k8s.pod.attrs['app.name']", operator: '=', value: 'cart' }] as AdHocVariableFilter[];
+      expect(ahm.apply('SELECT * FROM logs', filters, false, false)).toContain(
+        "additional_table_filters={'logs' : ' k8s.pod.attrs[\\'app.name\\'] = \\'cart\\' '}"
+      );
+      expect(ahm.buildFilterString(filters, false, undefined, false)).toEqual(
+        " k8s.pod.attrs[\\'app.name\\'] = \\'cart\\' "
+      );
+      expect(ahm.buildFilterString(filters, true, undefined, false)).toEqual(
+        " k8s.pod.attrs.`app`.`name`::Nullable(String) = \\'cart\\' "
+      );
+    });
+
+    it('keeps the dots of a JSON column name in a minted JSON key (#2398)', () => {
+      const filters = [{ key: 'k8s.attrs.`app`.`name`', operator: '=', value: 'cart' }] as AdHocVariableFilter[];
+      expect(new AdHocFilter().apply('SELECT * FROM logs', filters, false, false)).toContain(
+        "additional_table_filters={'logs' : ' k8s.attrs.`app`.`name`::Nullable(String) = \\'cart\\' '}"
+      );
+    });
+
+    it('still reads the first part of a bracketed or JSON key as the table when keys are table-qualified', () => {
+      const filters = [
+        { key: "logs.attrs['app']", operator: '=', value: 'cart' },
+        { key: 'logs.body.`level`', operator: '=', value: 'error' },
+      ] as AdHocVariableFilter[];
+      expect(new AdHocFilter().buildFilterString(filters)).toEqual(
+        " attrs[\\'app\\'] = \\'cart\\' AND body.`level`::Nullable(String) = \\'error\\' "
+      );
+    });
+
     it('still reads a dotted key as a Map key when keys carry no table name', () => {
       const val = new AdHocFilter().apply(
         'SELECT * FROM otel_logs',
