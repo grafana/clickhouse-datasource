@@ -299,7 +299,10 @@ describe('ClickHouseDatasource', () => {
       const sqlWithAdHocFilters = `SELECT * FROM test_db.test_table settings additional_table_filters={'test_db.test_table' : ' column = \\'value\\' '}`;
 
       // Mock the template variable resolution
-      const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => resolvedSql);
+      // The dashboard has no clickhouse_adhoc_query variable, so it stays unresolved.
+      const spyOnReplace = jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? x : resolvedSql));
       const spyOnGetVars = jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
 
       // Setup ad-hoc filters
@@ -349,7 +352,10 @@ describe('ClickHouseDatasource', () => {
       const sqlWithAdHocFilters = `SELECT * FROM test_db.test_table settings additional_table_filters={'test_db.test_table' : ' column = \\'value\\' '}`;
 
       // Mock the template variable resolution
-      const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => resolvedSql);
+      // The dashboard has no clickhouse_adhoc_query variable, so it stays unresolved.
+      const spyOnReplace = jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? x : resolvedSql));
       const spyOnGetVars = jest
         .spyOn(templateSrvMock, 'getVariables')
         .mockImplementation(() => [{ name: 'clickhouse_adhoc_use_json' }]);
@@ -579,6 +585,54 @@ describe('ClickHouseDatasource', () => {
       );
       expect(macro.rawSql).toEqual(
         "SELECT * FROM logs_view settings additional_table_filters={'otel_logs': ' __otel_materialized_k8s.cluster.name = \\'prod\\' '}"
+      );
+    });
+
+    it('reads a key from a query source as a column name, dots included (#2399)', async () => {
+      jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? 'SELECT "http.status", level FROM logs' : x));
+      jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+
+      const ds = createInstance({});
+      ds.settings.jsonData.hideTableNameInAdhocFilters = false;
+      const filters = [{ key: 'http.status', operator: '=', value: '500' }];
+
+      const automatic = ds.applyTemplateVariables(
+        { rawSql: 'SELECT * FROM logs', editorType: EditorType.SQL } as CHQuery,
+        {},
+        filters
+      );
+      expect(automatic.rawSql).toEqual(
+        "SELECT * FROM logs\nsettings additional_table_filters={'logs' : ' http.status = \\'500\\' '}"
+      );
+
+      const macro = ds.applyTemplateVariables(
+        { rawSql: "SELECT * FROM logs_view settings $__adHocFilters('logs')", editorType: EditorType.SQL } as CHQuery,
+        {},
+        filters
+      );
+      expect(macro.rawSql).toEqual(
+        "SELECT * FROM logs_view settings additional_table_filters={'logs': ' http.status = \\'500\\' '}"
+      );
+    });
+
+    it('still reads a key as table.column when the query source uses $__adhoc_column', async () => {
+      jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? 'SELECT DISTINCT $__adhoc_column FROM logs' : x));
+      jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+
+      const ds = createInstance({});
+      ds.settings.jsonData.hideTableNameInAdhocFilters = false;
+      const result = ds.applyTemplateVariables(
+        { rawSql: 'SELECT * FROM logs', editorType: EditorType.SQL } as CHQuery,
+        {},
+        [{ key: 'logs.level', operator: '=', value: 'error' }]
+      );
+
+      expect(result.rawSql).toEqual(
+        "SELECT * FROM logs\nsettings additional_table_filters={'logs' : ' level = \\'error\\' '}"
       );
     });
 
