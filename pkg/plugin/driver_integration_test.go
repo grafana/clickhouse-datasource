@@ -1635,9 +1635,31 @@ func TestQueryDataRowLimit(t *testing.T) {
 	assert.True(t, truncated, "the response must carry a truncation notice")
 }
 
-// TestCheckHealthSingleSourceTable runs Save & test's health check for Single source data sources
-// whose table or database doesn't exist, over both protocols. cspell:ignore onee systemm
-func TestCheckHealthSingleSourceTable(t *testing.T) {
+// TestCheckHealthSingleSource runs Save & test's health check for Single source data sources
+// whose tables or database don't exist, over both protocols. cspell:ignore onee systemm gaugez sumz metricz
+func TestCheckHealthSingleSource(t *testing.T) {
+	// Two databases of metric tables: one with some of the exporter's tables and a table with a
+	// name of its own, one with only the exponential histogram table of older exporters.
+	conn := setupConnection(t, clickhouse_sql.Native, nil)
+	for _, statement := range []string{
+		"DROP DATABASE IF EXISTS health_metrics",
+		"DROP DATABASE IF EXISTS health_metrics_legacy",
+		"CREATE DATABASE health_metrics",
+		"CREATE TABLE health_metrics.otel_metrics_sum (TimeUnix DateTime64(9)) ENGINE = Memory",
+		"CREATE TABLE health_metrics.gauges (TimeUnix DateTime64(9)) ENGINE = Memory",
+		"CREATE DATABASE health_metrics_legacy",
+		"CREATE TABLE health_metrics_legacy.otel_metrics_exponential_histogram (TimeUnix DateTime64(9)) ENGINE = Memory",
+	} {
+		_, err := conn.Exec(statement)
+		require.NoError(t, err, statement)
+	}
+	t.Cleanup(func() {
+		for _, database := range []string{"health_metrics", "health_metrics_legacy"} {
+			_, err := conn.Exec("DROP DATABASE " + database)
+			assert.NoError(t, err)
+		}
+	})
+
 	host := getEnv("CLICKHOUSE_HOST", "localhost")
 	username := getEnv("CLICKHOUSE_USERNAME", "default")
 	password := getEnv("CLICKHOUSE_PASSWORD", "")
@@ -1675,6 +1697,42 @@ func TestCheckHealthSingleSourceTable(t *testing.T) {
 		{
 			name:   "all databases mode passes with a missing default table",
 			source: `"configMode": "classic", "signalType": "logs", "logs": { "defaultDatabase": "system", "defaultTable": "onee" }`,
+		},
+		{
+			name:   "metrics with some of the exporter's tables pass",
+			source: `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metrics" }`,
+		},
+		{
+			name:   "metrics with the exponential histogram table of older exporters pass",
+			source: `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metrics_legacy" }`,
+		},
+		{
+			name:   "metrics with an existing table name set in the settings pass",
+			source: `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metrics", "gaugeTable": "gauges" }`,
+		},
+		{
+			name:     "metrics in a database without metric tables fail",
+			source:   `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "system" }`,
+			wantText: "[table] None of the tables of this data source exist in database system. Table system.otel_metrics_gauge does not exist",
+		},
+		{
+			name:     "a missing metric table name set in the settings fails",
+			source:   `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metrics", "gaugeTable": "gaugez" }`,
+			wantText: "[table] Table health_metrics.gaugez does not exist",
+		},
+		{
+			name:     "every metric table name set in the settings is looked up",
+			source:   `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metrics", "gaugeTable": "gauges", "sumTable": "sumz" }`,
+			wantText: "[table] Table health_metrics.sumz does not exist",
+		},
+		{
+			name:     "a missing metrics database fails",
+			source:   `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metricz" }`,
+			wantText: "[table] Database health_metricz does not exist",
+		},
+		{
+			name:   "all databases mode passes with a missing metrics database",
+			source: `"configMode": "classic", "signalType": "metrics", "metrics": { "defaultDatabase": "health_metricz" }`,
 		},
 	}
 	for _, protocol := range protocols {

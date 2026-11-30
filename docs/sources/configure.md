@@ -177,7 +177,7 @@ Use **Configuration mode** to choose how the data source is used by the query bu
 
 Use **Single source** when the data source is dedicated to one logs table, traces table, or set of OTel metrics tables, such as an OpenTelemetry table. This keeps the logs or traces schema settings with the selected source and avoids reconfiguring column mappings in each query. Single source data sources use the [compact query mode](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/query-editor/#compact-query-mode) in the query editor.
 
-For a Single source data source, **Save & test** also checks that the configured database and table exist, and fails with the ClickHouse error when one doesn't, which usually names the closest match.
+For a Single source data source, **Save & test** also checks that the configured database and table exist, and fails with the ClickHouse error when one doesn't, which usually names the closest match. For metrics, refer to [Metrics configuration](#metrics-configuration).
 
 ### Additional settings
 
@@ -253,6 +253,8 @@ When **Configuration mode** is set to **Single source** and **Signal type** is s
 | **Summary table**               | `otel_metrics_summary`       | Exporter option `metrics_tables.summary.name`.               |
 
 Leave the table names empty to use the exporter defaults. Tables that don't exist are skipped, and the `otel_metrics_exponential_histogram` table of older exporter versions is found automatically. Both the `Map` and the `JSON` (exporter option `json: true`) attribute column types are supported.
+
+**Save & test** fails when the metrics database doesn't exist, when a table name you set doesn't exist, or when none of the metric tables exist. A missing table with the default name passes, since a deployment without summaries, for example, may have no summary table.
 
 #### Performance on large tables
 
