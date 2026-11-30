@@ -16,7 +16,7 @@ const DIST_DIR = path.join(REPO_ROOT, 'dist');
 const PLAYWRIGHT_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'playwright');
 const STACK_MEMORY_BYTES = 2 * 1024 ** 3;
 const GRAFANA_STARTUP_TIMEOUT_MS = 180_000;
-// Shell variables that would point the suite at another Grafana or make plugin-e2e misreport its version.
+// Shell variables that would point the suite at another Grafana or its login, or make plugin-e2e misreport its version.
 const FOREIGN_ENV_KEYS = new Set([
   'GRAFANA_URL',
   'GRAFANA_VERSION',
@@ -26,6 +26,8 @@ const FOREIGN_ENV_KEYS = new Set([
   'DS_INSTANCE_PASSWORD',
   'DS_PDC_NETWORK_NAME',
   'DS_E2E_UID',
+  'GRAFANA_ADMIN_USER',
+  'GRAFANA_ADMIN_PASSWORD',
 ]);
 
 const HELP = `Usage: npm run e2e:matrix -- [options] [-- playwright args]
