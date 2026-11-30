@@ -255,3 +255,24 @@ test.describe('SQL editor autocomplete over a JOIN', () => {
     expect((await labels.allTextContents()).map((l) => l.trim())).not.toContain('level');
   });
 });
+
+test.describe('SQL editor autocomplete with SELECT aliases', () => {
+  test('suggests a SELECT alias in ORDER BY', async ({ page }) => {
+    skipFixtureTestsOnCloud('seed.sql');
+    await page.goto(exploreUrl());
+    await typeSqlLeavingSuggestionsOpen(
+      page,
+      'SELECT level, count() AS total FROM e2e_test.events GROUP BY level ORDER BY to'
+    );
+    // Typed this fast, the list Monaco opened partway through can stay open with only its own word
+    // suggestions, so ask for suggestions at the cursor.
+    await page.keyboard.press('Control+Space');
+
+    // Monaco can offer `total` as a word of the query too, with the text icon. The alias comes from
+    // the plugin as a column suggestion.
+    const total = page
+      .locator('.monaco-editor .suggest-widget.visible .monaco-list-row')
+      .filter({ has: page.locator('.label-name', { hasText: /^total$/ }) });
+    await expect(total.locator('.codicon-symbol-field')).toBeVisible();
+  });
+});
