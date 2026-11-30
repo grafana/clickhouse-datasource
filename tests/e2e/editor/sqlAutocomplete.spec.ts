@@ -194,4 +194,20 @@ test.describe('SQL editor autocomplete over a CTE', () => {
       .poll(async () => (await labels.allTextContents()).map((l) => l.trim()))
       .toEqual(expect.arrayContaining(['engine', 'name']));
   });
+
+  test('suggests a CTE alias that is a keyword', async ({ page }) => {
+    await page.goto(exploreUrl());
+    await typeSqlLeavingSuggestionsOpen(
+      page,
+      'WITH dbs AS (SELECT name AS first FROM system.databases) SELECT * FROM dbs WHERE fi'
+    );
+    await page.keyboard.press('Control+Space');
+
+    // Monaco can offer `first` as a word of the query too, with the text icon. The CTE column comes
+    // from the plugin as a field.
+    const first = page
+      .locator('.monaco-editor .suggest-widget.visible .monaco-list-row')
+      .filter({ has: page.locator('.label-name', { hasText: /^first$/ }) });
+    await expect(first.locator('.codicon-symbol-field')).toBeVisible();
+  });
 });
