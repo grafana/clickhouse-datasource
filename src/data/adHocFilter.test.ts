@@ -929,6 +929,18 @@ describe('AdHocManager', () => {
       );
     });
 
+    it('reads a dotted Map or JSON column name whole when keys carry no table name', () => {
+      const ahm = new AdHocFilter();
+      ahm.setTableColumns('logs', ['Timestamp', 'pod.attrs', 'k8s.attrs']);
+      const mapKey = { key: "pod.attrs['app']", operator: '=', value: 'cart' } as AdHocVariableFilter;
+      const jsonKey = { key: 'k8s.attrs.`app`.`name`', operator: '=', value: 'cart' } as AdHocVariableFilter;
+
+      expect(ahm.applicability('SELECT * FROM logs', [mapKey, jsonKey], false, false)).toEqual([
+        { applies: true },
+        { applies: true },
+      ]);
+    });
+
     describe('applicability', () => {
       it('tells which filters apply to a query and why the others do not', () => {
         const ahm = withColumns();

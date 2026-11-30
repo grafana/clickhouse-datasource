@@ -417,13 +417,15 @@ function tablePrefix(key: string, mapColumns: ReadonlySet<string>): string | und
 function keyColumn(key: string, mapColumns: ReadonlySet<string>, tableQualified = true): string | undefined {
   let column: string;
   const arrayElement = key.match(/^arrayElement\(([^,]*),/);
-  const bracketed = key.match(BRACKET_MAP_ACCESS);
-  const jsonKey = parseJSONAdhocKey(key);
+  // Read the Map or JSON column as escapeKey does: without a table name in the key, every dot
+  // before the bracket or the first backtick segment belongs to the column name.
+  const bracketed = key.match(tableQualified ? BRACKET_MAP_ACCESS : UNQUALIFIED_BRACKET_MAP_ACCESS)?.slice(-2);
+  const jsonKey = parseJSONAdhocKey(key, tableQualified);
   const parts = key.split('.');
   if (arrayElement) {
     column = arrayElement[1].trim();
   } else if (bracketed) {
-    column = bracketed[2];
+    column = bracketed[0];
   } else if (jsonKey) {
     column = jsonKey.column;
   } else if (tableQualified && parts.length >= 3 && !mapColumns.has(parts[0]) && mapColumns.has(parts[1])) {
