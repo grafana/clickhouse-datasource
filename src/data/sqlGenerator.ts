@@ -745,11 +745,19 @@ export const JSON_SENTINEL_KEY = '__ch_json__';
 export const isPlainStringValue = (value: string): boolean => value === value.trim() && !/[$()'"\\]|\[\[/.test(value);
 
 /**
- * Makes a value safe to sit inside the single-quoted `'%...%'` literal that LIKE filters build.
- * ClickHouse string literals use backslash escapes, so backslashes are doubled first and then
- * single quotes are backslash-escaped. The value is searched for as typed.
+ * Makes plain text safe to sit inside the single-quoted `'%...%'` literal that LIKE filters build,
+ * so the value is matched as typed. Two layers of escaping are applied, innermost first:
+ * 1. LIKE: `\`, `%` and `_` are backslash-escaped so they match themselves rather than acting as the
+ *    LIKE escape character or wildcards.
+ * 2. String literal: ClickHouse decodes backslash escapes in literals, so every backslash is doubled
+ *    (this includes the ones added in step 1) and single quotes are backslash-escaped.
+ * Values are not treated as LIKE patterns; `%` and `_` typed by the user are literal characters.
  */
-export const escapeLikeValue = (value: string): string => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+export const escapeLikeValue = (value: string): string =>
+  value
+    .replace(/[\\%_]/g, '\\$&')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'");
 
 const escapeValue = (value: string | number | boolean): string => {
   // Filter values are typed as strings, but JSON-typed attribute columns can

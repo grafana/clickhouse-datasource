@@ -247,13 +247,51 @@ describe('SQL Generator', () => {
     expect(_testExports.getFilters(options)).toEqual("( Body LIKE '%it\\'s%' )");
   });
 
-  it('escapes backslashes and quotes in LIKE values so the literal stays closed', () => {
-    expect(escapeLikeValue("it's")).toEqual("it\\'s");
-    expect(escapeLikeValue("it''s")).toEqual("it\\'\\'s");
-    expect(escapeLikeValue("a\\'b")).toEqual("a\\\\\\'b");
-    expect(escapeLikeValue('C:\\new')).toEqual('C:\\\\new');
-    expect(escapeLikeValue('\\')).toEqual('\\\\');
-    expect(escapeLikeValue('plain')).toEqual('plain');
+  it.each([
+    ["it's", "it\\'s"],
+    ["it''s", "it\\'\\'s"],
+    ["a\\'b", "a\\\\\\\\\\'b"],
+    ['\\', '\\\\\\\\'],
+    ['abc\\', 'abc\\\\\\\\'],
+    ['C:\\new', 'C:\\\\\\\\new'],
+    ['%', '\\\\%'],
+    ['100%', '100\\\\%'],
+    ['_', '\\\\_'],
+    ['a_b', 'a\\\\_b'],
+    ['日本語_ñ😀', '日本語\\\\_ñ😀'],
+    ['plain', 'plain'],
+    ['', ''],
+  ])('escapeLikeValue(%j) matches the value as typed', (input, expected) => {
+    expect(escapeLikeValue(input)).toEqual(expected);
+  });
+
+  it('does not treat % and _ as wildcards in filter values and message search', () => {
+    const options = {
+      database: 'db',
+      table: 'tbl',
+      queryType: QueryType.Table,
+      columns: [],
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'Body',
+          operator: FilterOperator.NotILike,
+          type: 'String',
+          value: '100%_\\',
+        },
+      ],
+    } as QueryBuilderOptions;
+    expect(_testExports.getFilters(options)).toEqual("( NOT ( Body ILIKE '%100\\\\%\\\\_\\\\\\\\%' ) )");
+
+    const opts = {
+      database: 'db',
+      table: 'otel_logs',
+      queryType: QueryType.Logs,
+      columns: [{ name: 'Body', hint: ColumnHint.LogMessage }],
+      meta: { logMessageLike: 'a_b%' },
+    };
+    expect(generateSql(opts)).toContain("(body LIKE '%a\\\\_b\\\\%%')");
   });
 
   // Regression test for #1882: opentelemetry-collector-contrib clickhouseexporter v0.151.0
