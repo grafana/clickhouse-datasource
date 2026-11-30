@@ -43,7 +43,7 @@ npm run watch
 
 #### Running E2E tests locally
 
-The Playwright suite in `tests/e2e/` runs against the Docker Compose stack in `docker-compose.yml`, which seeds ClickHouse from `tests/e2e/fixtures/`.
+The Playwright suite in `tests/e2e/` runs against the Docker Compose stack in `docker-compose.yml`, which seeds ClickHouse from `tests/fixtures/`.
 
 1. Build the plugin into `dist/`:
 
