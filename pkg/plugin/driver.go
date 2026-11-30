@@ -626,6 +626,8 @@ func (h *Clickhouse) MutateQuery(ctx context.Context, req backend.DataQuery) (co
 
 	defer span.End()
 
+	ctx = trackQueryProgress(ctx, req.RefID)
+
 	comments := make([]string, 0, 4)
 
 	if user := backend.UserFromContext(ctx); user != nil {
