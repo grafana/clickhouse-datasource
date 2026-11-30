@@ -1350,6 +1350,68 @@ describe('ClickHouseDatasource', () => {
       );
     });
 
+    it.each([
+      { hideTableName: true, key: 'k8s.attrs.`app`' },
+      { hideTableName: false, key: 'events.k8s.attrs.`app`' },
+    ])(
+      'reads values of a JSON column with a dotted name (hideTableNameInAdhocFilters: $hideTableName)',
+      async ({ hideTableName, key }) => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'db.events');
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.hideTableNameInAdhocFilters = hideTableName;
+        const columnsFrame = arrayToDataFrame([{ name: 'k8s.attrs', type: 'JSON', table: 'events' }]);
+        const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
+        const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
+          const sql = request.targets[0].rawSql ?? '';
+          if (sql.includes('::Nullable(String)')) {
+            return of({ data: [valuesFrame] });
+          }
+          return of({ data: [columnsFrame] });
+        });
+
+        const values = await ds.getTagValues({ key });
+        expect(values).toEqual([{ text: 'api' }]);
+        expect(spyOnQuery).toHaveBeenCalledWith(
+          expect.objectContaining({
+            targets: expect.arrayContaining([
+              expect.objectContaining({
+                rawSql: 'select distinct k8s.attrs.`app`::Nullable(String) from db.events limit 1000',
+              }),
+            ]),
+          })
+        );
+      }
+    );
+
+    it('reads values of a JSON column with a dotted name through $__adhoc_column', async () => {
+      jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) =>
+          x === '$clickhouse_adhoc_query' ? 'SELECT DISTINCT $__adhoc_column FROM events' : x
+        );
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.hideTableNameInAdhocFilters = true;
+      const columnsFrame = arrayToDataFrame([{ name: 'k8s.attrs', type: 'JSON', table: 'events' }]);
+      const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
+      const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
+        const sql = request.targets[0].rawSql ?? '';
+        if (sql.includes('::Nullable(String)')) {
+          return of({ data: [valuesFrame] });
+        }
+        return of({ data: [columnsFrame] });
+      });
+
+      const values = await ds.getTagValues({ key: 'k8s.attrs.`app`' });
+      expect(values).toEqual([{ text: 'api' }]);
+      expect(spyOnQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targets: expect.arrayContaining([
+            expect.objectContaining({ rawSql: 'SELECT DISTINCT k8s.attrs.`app`::Nullable(String) FROM events' }),
+          ]),
+        })
+      );
+    });
+
     it('casts a LEGACY dotted JSON key on a cold cache (pins ensureAttributeColumnCache)', async () => {
       // A minted backtick key self-describes and casts with no cache, so it
       // can't catch a broken warm-up. A legacy dotted key (`col.path`, from an
