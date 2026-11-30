@@ -745,7 +745,7 @@ export class Datasource
       }
 
       const useJSON = Boolean(templateSrvVariables.find((v) => v.name === 'clickhouse_adhoc_use_json'));
-      const tableQualifiedKeys = !this.settings.jsonData.hideTableNameInAdhocFilters;
+      const tableQualifiedKeys = !this.settings.jsonData.hideTableNameInAdhocFilters && !this.tagKeysAreFieldNames();
 
       // Check if query contains $__adHocFilters macro
       const hasMacro = /\$__adHocFilters\s*\(\s*['"](.+?)['"]\s*\)/.test(rawQuery);
@@ -2679,6 +2679,13 @@ export class Datasource
       return database ? `${database}.${table}` : table;
     }
     return null;
+  }
+
+  // getTagKeys offers the field names of a plain query source as keys, with no
+  // table name in front, whatever hideTableNameInAdhocFilters says.
+  private tagKeysAreFieldNames(): boolean {
+    const { type, source } = this.getTagSource();
+    return type === TagType.query && !source?.includes('$__adhoc_column');
   }
 
   private getTagSource() {
