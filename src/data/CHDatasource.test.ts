@@ -4824,6 +4824,32 @@ describe('ClickHouseDatasource', () => {
       ).toBe(true);
     });
 
+    it('reports a filter on a Map attribute column known only from the fetched schema', async () => {
+      // SpanAttributes is selected without a type and is not one of the OTel log columns, so the key can only
+      // be split into column and Map key with the schema cache. toggleQueryFilter reads that cache, and
+      // queryHasFilter has to agree or the filter it just added is never reported as active.
+      const traceQuery: CHBuilderQuery = {
+        ...query,
+        builderOptions: {
+          ...query.builderOptions,
+          table: 'otel_traces',
+          columns: [{ name: 'SpanAttributes' }],
+        },
+      };
+      jest
+        .spyOn(datasource, 'fetchColumns')
+        .mockResolvedValue([{ name: 'SpanAttributes', type: 'Map(String, String)' }] as any);
+      await datasource.getColumnsCached('default', 'otel_traces');
+
+      const toggled = datasource.toggleQueryFilter(traceQuery, {
+        type: 'FILTER_FOR',
+        options: { key: 'SpanAttributes.http.method', value: 'GET' },
+      }) as CHBuilderQuery;
+
+      expect(toggled.builderOptions.filters).toHaveLength(1);
+      expect(datasource.queryHasFilter(toggled, { key: 'SpanAttributes.http.method', value: 'GET' })).toBe(true);
+    });
+
     it('returns false when key is missing', () => {
       expect(datasource.queryHasFilter(query, { value: 'info' } as any)).toBe(false);
     });
