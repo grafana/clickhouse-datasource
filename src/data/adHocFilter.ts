@@ -101,7 +101,7 @@ export class AdHocFilter {
    * Record the columns of `table`, named as `getTable` returns it. A filter on a
    * column the table does not have is then left out of that table's filters, so
    * the query keeps working instead of failing with an unknown identifier. A
-   * table without recorded columns gets every filter, as before.
+   * table without recorded columns gets every filter.
    */
   setTableColumns(table: string, columns: Iterable<string>) {
     this._tableColumns.set(table, new Set(columns));

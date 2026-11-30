@@ -231,7 +231,9 @@ When the user selects a column (for example, `status`) in the ad hoc filter key 
 
 ## How ad hoc filters apply to each query
 
-The plugin adds ad hoc filters to a query as a filter on the table the query reads. When the table doesn't have the column that a filter key names, the plugin leaves that filter out of the query, so the other panels of the dashboard keep working. For example, a filter on a `LogAttributes` key doesn't apply to a panel that reads the traces table. The plugin reads each table's columns with `DESC TABLE` the first time the dashboard filters it. If it can't read them, it applies every filter to that table.
+The plugin adds ad hoc filters to a query as a filter on the table the query reads. When the table doesn't have a filter's column, the plugin leaves that filter out, so the dashboard's other panels keep working. For example, a filter on a `LogAttributes` key doesn't apply to a panel that reads the traces table.
+
+The plugin reads each table's columns with `DESC TABLE` the first time the dashboard filters it. If it can't read them, it applies every filter to that table.
 
 A panel that leaves filters out shows an info icon in its header. Hover over it to see which filters the panel doesn't apply and why. When Grafana runs with the `perPanelNonApplicableDrilldowns` feature toggle, the panel also lists those filters under its title, struck through.
 
