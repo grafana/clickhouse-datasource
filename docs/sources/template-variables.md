@@ -42,6 +42,17 @@ To create a template variable that gets its values from ClickHouse:
 11. Configure **Multi-value** or **Include All option** if needed.
 12. Click **Apply** to save the variable.
 
+## Metrics variables
+
+On a data source in **Single source** mode for **Metrics**, the **Variable type** drop-down offers two extra types, similar to Prometheus' `label_values()`:
+
+- **Label values**: the values of a label, such as `ServiceName`, a resource attribute like `k8s.pod.name`, or a data point attribute. Pick a **Metric** to list the labels it has and read only its table. Without a metric, every metric table is read and only the `ServiceName` and `ScopeName` labels are offered. Add **Filters** to narrow the values, for example `ServiceName = $service` for a `pod` variable that lists only the pods of the selected services.
+- **Metric names**: the names of all metrics.
+
+Both read at most the last 6 hours of the dashboard time range and generate SQL you can still edit.
+
+To use a variable in a metrics query, add a label filter and pick the variable from the **Dashboard variables** group of the value list. Filters with `=`, `!=`, `in`, or `not in` work with single-value, multi-value, and **All** selections: the query uses `IN (${variable:singlequote})`, and when **All** is selected, the filter is left out with `$__conditionalAll`, so no long value list is sent.
+
 ## How query results become variable options
 
 The plugin uses the query result to build the variable’s drop-down options:
@@ -237,6 +248,8 @@ Ad hoc filters support the following operators:
 ## Hide table name in ad hoc filter keys
 
 By default, ad hoc filter keys are shown as `table.column`, and a filter applies only to queries that read from that table. To show only the column name (without the table prefix), enable the **Hide table name in ad hoc filters** option in the data source settings. Filters then apply to every query, so use this option when all queries target the same table.
+
+With the option enabled, a key is read as a column name, dots included: `k8s.cluster.name` filters the column named `k8s.cluster.name`. The exception is a key that starts with a Map column: `ResourceAttributes.k8s.cluster.name` still filters the `k8s.cluster.name` key of the `ResourceAttributes` Map, as described in [Map and JSON types](#map-and-json-types-opentelemetry). A filter saved as `table.column` before you enabled the option no longer matches a column, so remove it and add the filter again.
 
 ## Map and JSON types (OpenTelemetry)
 

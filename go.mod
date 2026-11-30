@@ -9,7 +9,7 @@ require (
 	github.com/grafana/dsconfig/schema v0.0.13
 	github.com/grafana/grafana-plugin-sdk-go v0.300.0
 	github.com/grafana/macropro v1.1.0
-	github.com/grafana/sqlds/v5 v5.5.0
+	github.com/grafana/sqlds/v5 v5.6.0
 	github.com/moby/moby/api v1.57.0
 	github.com/paulmach/orb v0.14.0
 	github.com/shopspring/decimal v1.6.0
@@ -17,7 +17,7 @@ require (
 	github.com/testcontainers/testcontainers-go v0.45.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.63.0
 )
 
 require (
