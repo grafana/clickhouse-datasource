@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -277,11 +278,7 @@ func buildClickHouseOptions(ctx context.Context, settings Settings, message json
 	// no user token is ever available for them.
 	if settings.OAuthPassThru && message != nil && httpHeaders[backend.OAuthIdentityTokenHeaderName] == "" {
 		if !settings.OAuthPassThruAllowFallback {
-			return nil, backend.DownstreamError(fmt.Errorf(
-				"this query carries no user identity but \"Forward OAuth Identity\" is enabled; " +
-					"it is running outside a user session (for example, an alert rule). Enable " +
-					"\"Allow service account fallback\" on the data source to let these queries " +
-					"run with the configured username/password, or ensure the request forwards a user OAuth token"))
+			return nil, backend.DownstreamError(errNoForwardedIdentity)
 		}
 		// Fallback is opt-in and exercised: warn so the privilege divergence is
 		// not silent. These queries run as the shared service account and are
@@ -336,12 +333,6 @@ func (h *Clickhouse) Connect(
 	config backend.DataSourceInstanceSettings,
 	message json.RawMessage,
 ) (*sql.DB, error) {
-	ctx, span := tracing.DefaultTracer().Start(ctx, "clickhouse connect", trace.WithAttributes(
-		attribute.String("db.system", "clickhouse"),
-	))
-
-	defer span.End()
-
 	settings, err := LoadSettings(ctx, config)
 	if err != nil {
 		return nil, wrapCategorizedConnectionError(err)
@@ -351,6 +342,16 @@ func (h *Clickhouse) Connect(
 	if err != nil {
 		return nil, err
 	}
+	return openDB(ctx, settings, opts, clickhouse.Connector(opts))
+}
+
+// openDB opens and pings a sql.DB for connector, and applies the pool limits in settings.
+func openDB(ctx context.Context, settings Settings, opts *clickhouse.Options, connector driver.Connector) (*sql.DB, error) {
+	ctx, span := tracing.DefaultTracer().Start(ctx, "clickhouse connect", trace.WithAttributes(
+		attribute.String("db.system", "clickhouse"),
+	))
+
+	defer span.End()
 
 	ctx, cancel := context.WithTimeout(ctx, opts.DialTimeout)
 	defer cancel()
@@ -362,9 +363,7 @@ func (h *Clickhouse) Connect(
 		// proceed
 	}
 
-	db := clickhouse.OpenDB(opts)
-
-	// Set connection pool settings
+	db := sql.OpenDB(connector)
 	db.SetConnMaxLifetime(time.Duration(settings.ConnMaxLifetime) * time.Minute)
 	db.SetMaxIdleConns(settings.MaxIdleConns)
 	db.SetMaxOpenConns(settings.MaxOpenConns)
