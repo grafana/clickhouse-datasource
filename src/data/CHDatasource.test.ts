@@ -5202,6 +5202,7 @@ describe('ClickHouseDatasource', () => {
     const DESCRIBED: Record<string, string[]> = {
       'DESC TABLE "otel"."otel_logs"': ['Timestamp', 'SeverityText', 'ServiceName', 'Body', 'LogAttributes'],
       'DESC TABLE "otel"."otel_traces"': ['Timestamp', 'ServiceName', 'Duration', 'SpanAttributes'],
+      'DESC TABLE "otel"."otel_http"': ['Timestamp', 'http.status'],
     };
     const filters = [
       { key: 'level', operator: '=', value: 'info' },
@@ -5316,6 +5317,27 @@ describe('ClickHouseDatasource', () => {
             },
           ],
         });
+      });
+
+      it('reads a key from a query source as a column name, as the query does', async () => {
+        jest
+          .spyOn(templateSrvMock, 'replace')
+          .mockImplementation((x) =>
+            x === '$clickhouse_adhoc_query' ? 'SELECT "http.status" FROM otel.otel_http' : x
+          );
+        const sql = 'SELECT Timestamp, `http.status` FROM otel.otel_http';
+
+        const response = await lastValueFrom(
+          cloneDeep(mockDatasource).query({
+            ...panelRequest(sql),
+            filters: [{ key: 'http.status', operator: '=', value: '500' }],
+          })
+        );
+
+        expect(sent).toEqual([
+          `${sql}\nsettings additional_table_filters={'otel.otel_http' : ' http.status = \\'500\\' '}`,
+        ]);
+        expect(noticesByRefId(response)).toEqual({ Q0: undefined });
       });
 
       it('keeps the notices a frame already has', async () => {

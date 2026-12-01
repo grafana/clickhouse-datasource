@@ -753,7 +753,7 @@ export class Datasource
       }
 
       const useJSON = Boolean(templateSrvVariables.find((v) => v.name === 'clickhouse_adhoc_use_json'));
-      const tableQualifiedKeys = !this.settings.jsonData.hideTableNameInAdhocFilters && !this.tagKeysAreFieldNames();
+      const tableQualifiedKeys = this.adHocKeysAreTableQualified();
 
       // Check if query contains $__adHocFilters macro
       const hasMacro = /\$__adHocFilters\s*\(\s*['"](.+?)['"]\s*\)/.test(rawQuery);
@@ -2200,8 +2200,7 @@ export class Datasource
     }
     const templateSrvVariables = getTemplateSrv().getVariables() || [];
     const useJSON = Boolean(templateSrvVariables.find((v) => v.name === 'clickhouse_adhoc_use_json'));
-    const tableQualifiedKeys = !this.settings.jsonData.hideTableNameInAdhocFilters;
-    return this.adHocFilter.applicability(sql, filters, useJSON, tableQualifiedKeys);
+    return this.adHocFilter.applicability(sql, filters, useJSON, this.adHocKeysAreTableQualified());
   }
 
   // Adds a notice to the frames of each query that leaves ad-hoc filters out, so
@@ -2828,6 +2827,12 @@ export class Datasource
       return database ? `${database}.${table}` : table;
     }
     return null;
+  }
+
+  // Whether ad hoc filter keys start with a table name, as in `logs.level`. Applying the filters and
+  // telling which of them apply read the keys by this one rule.
+  private adHocKeysAreTableQualified(): boolean {
+    return !this.settings.jsonData.hideTableNameInAdhocFilters && !this.tagKeysAreFieldNames();
   }
 
   // getTagKeys offers the field names of a plain query source as keys, with no
