@@ -439,6 +439,23 @@ These errors relate to the ad hoc filter variable type, which injects filters in
 2. If the query combines `SELECT` statements or reads from a table function, change it to read from one table.
 3. Explicitly specify the table in the ad hoc filter configuration variable.
 
+#### An ad hoc filter isn't applied to a panel
+
+**Symptoms:**
+
+- A panel shows data that an ad hoc filter is meant to remove. An info icon in the panel header says that the filter isn't applied there.
+- A panel fails with an "Unknown expression or function identifier" error for the filter key, for example `level`. This often happens after **Filter for value** in a logs panel.
+
+**Cause:** The plugin adds ad hoc filters as a filter on the table each query reads. It leaves a filter out of a query whose table doesn't have the filter's column. A `SELECT` alias, such as `level` for `SeverityText AS level`, isn't a column of the table, so the plugin leaves it out too.
+
+When the plugin can't read a table's columns with `DESC TABLE`, it applies every filter. ClickHouse then rejects a filter on a missing column with the error above.
+
+**Solution:**
+
+1. Filter on a column of the table, for example `SeverityText` instead of `level`.
+2. Check that the data source user can run `DESC TABLE` on the table the panel reads.
+3. With **Hide table name in ad hoc filters** off, use a table-qualified key (`table.column`) so the filter applies only to the table it names. Refer to [How ad hoc filters apply to each query](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#how-ad-hoc-filters-apply-to-each-query).
+
 #### Ad hoc filters produce incorrect or missing results
 
 **Symptoms:**

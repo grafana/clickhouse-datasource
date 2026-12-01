@@ -10,6 +10,7 @@
     "go.sum",
     "mage_output_file.go",
     "test-results/**",
+    "e2e-results/**",
     "test_summary.json",
     "playwright-report/**"
   ],
@@ -40,6 +41,7 @@
     "datasourcese",
     "DataSources",
     "Drilldown",
+    "Drilldowns",
     "DateTime",
     "dbug",
     "dedup",
@@ -102,6 +104,7 @@
     "regexes",
     "retarget",
     "retargets",
+    "rsort",
     "sdkconfig",
     "sdkproxy",
     "servicename",
