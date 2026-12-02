@@ -211,3 +211,29 @@ test.describe('SQL editor autocomplete over a CTE', () => {
     await expect(first.locator('.codicon-symbol-field')).toBeVisible();
   });
 });
+
+test.describe('SQL editor function documentation', () => {
+  test('shows the documentation of a function as Markdown in the suggestion details', async ({ page }) => {
+    await page.goto(exploreUrl());
+    await typeSqlLeavingSuggestionsOpen(page, 'SELECT toStartOfInterval');
+
+    // Control+Space opens the suggestions, and with them open it shows or hides the details of the
+    // focused one, so press it until the details of toStartOfInterval are on screen.
+    const widget = page.locator('.monaco-editor .suggest-widget.visible');
+    const focused = widget.locator('.monaco-list-row.focused .label-name');
+    const details = page.locator('.monaco-editor .suggest-details');
+    await expect(async () => {
+      if (!(await widget.isVisible()) || !(await details.isVisible())) {
+        await page.keyboard.press('Control+Space');
+      }
+      await expect(focused).toHaveText('toStartOfInterval', { timeout: 1000 });
+      await expect(details).toBeVisible({ timeout: 1000 });
+    }).toPass();
+
+    // ClickHouse's own Markdown, rendered: the sections as headings, with none of the metadata lines
+    // the plain text started with. Monaco renders the syntax block as highlighted text, not as <code>.
+    await expect(details).toContainText('toStartOfInterval(value, INTERVAL x unit');
+    await expect(details.locator('strong', { hasText: 'Arguments' })).toBeVisible();
+    await expect(details).not.toContainText('Case insensitive:');
+  });
+});
