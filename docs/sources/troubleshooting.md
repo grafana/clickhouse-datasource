@@ -31,6 +31,7 @@ The plugin classifies connection and configuration errors into categories and pr
 | `[timeout]` | The connection or query exceeded the configured timeout.                                     |
 | `[config]`  | A data source setting is missing or invalid (empty host, bad port, invalid JSON).            |
 | `[server]`  | ClickHouse returned a server-side error (`DB::Exception`, HTTP 5xx).                         |
+| `[table]`   | The database or table that a Single source data source reads doesn't exist, found by **Save & test** (`UNKNOWN_DATABASE`, `UNKNOWN_TABLE`). |
 | `[unknown]` | The error does not match a known pattern.                                                    |
 
 For authentication errors, the plugin appends an additional hint after the error message:
@@ -438,6 +439,23 @@ These errors relate to the ad hoc filter variable type, which injects filters in
 2. If the query combines `SELECT` statements or reads from a table function, change it to read from one table.
 3. Explicitly specify the table in the ad hoc filter configuration variable.
 
+#### An ad hoc filter isn't applied to a panel
+
+**Symptoms:**
+
+- A panel shows data that an ad hoc filter is meant to remove. An info icon in the panel header says that the filter isn't applied there.
+- A panel fails with an "Unknown expression or function identifier" error for the filter key, for example `level`. This often happens after **Filter for value** in a logs panel.
+
+**Cause:** The plugin adds ad hoc filters as a filter on the table each query reads. It leaves a filter out of a query whose table doesn't have the filter's column. A `SELECT` alias, such as `level` for `SeverityText AS level`, isn't a column of the table, so the plugin leaves it out too.
+
+When the plugin can't read a table's columns with `DESC TABLE`, it applies every filter. ClickHouse then rejects a filter on a missing column with the error above.
+
+**Solution:**
+
+1. Filter on a column of the table, for example `SeverityText` instead of `level`.
+2. Check that the data source user can run `DESC TABLE` on the table the panel reads.
+3. With **Hide table name in ad hoc filters** off, use a table-qualified key (`table.column`) so the filter applies only to the table it names. Refer to [How ad hoc filters apply to each query](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#how-ad-hoc-filters-apply-to-each-query).
+
 #### Ad hoc filters produce incorrect or missing results
 
 **Symptoms:**
@@ -675,7 +693,7 @@ These issues can occur after upgrading the plugin version or the Grafana version
 - No default log columns are configured for the data source, so there is no timestamp column to bucket on.
 - The query does not select the configured timestamp column as its first column, selects it as an expression rather than a plain column reference, or qualifies it (`l.Timestamp`).
 - The query is `SELECT *` over anything other than the configured logs table, including a table function, a subquery, a join, a table variable, or a CTE that shadows the table name. The plugin cannot know which columns such a query returns.
-- The query uses a construct that changes which rows exist and so cannot be aggregated safely: `SETTINGS`, `LIMIT n BY`, `WITH FILL`, `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `UNION`, `INTO OUTFILE`, an interval macro such as `$__timeInterval`, a statement macro such as `$__columns`, or more than one statement.
+- The query uses a construct that changes which rows exist and so cannot be aggregated safely: `SETTINGS`, `LIMIT n BY`, `WITH FILL`, `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, a set operation (`UNION`, `INTERSECT`, or `EXCEPT`), `INTO OUTFILE`, an interval macro such as `$__timeInterval`, a statement macro such as `$__columns`, or more than one statement.
 - The query ends in a trailing `LIMIT`, `OFFSET` or `FORMAT` whose argument the plugin cannot parse, such as `LIMIT (500)` or `LIMIT ${maxRows}`. Leaving a row cap inside the aggregate would leave every bucket short.
 - A `WITH` clause defines a CTE whose name shadows the configured logs table, so a `SELECT *` over it does not read that table's columns.
 - A projected column is aliased using a backslash escape, such as `AS "a\"b"`, which the plugin cannot reproduce exactly.

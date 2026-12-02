@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ColumnsEditor } from '../ColumnsEditor';
 import { Filter, OrderBy, QueryBuilderOptions, SelectedColumn, ColumnHint } from 'types/queryBuilder';
+import { NoLogColumnsNotice, hasNoLogColumns } from '../NoLogColumnsNotice';
 import { ColumnRolesHelp } from '../ColumnRolesHelp';
 import { ColumnSelect } from '../ColumnSelect';
 import { OtelVersionSelect } from '../OtelVersionSelect';
@@ -166,6 +167,9 @@ export const LogsQueryBuilder = (props: LogsQueryBuilderProps) => {
   return (
     <div>
       {configWarning}
+      {hasNoLogColumns(builderOptions, allColumns) && (
+        <NoLogColumnsNotice datasourceUid={datasource.uid} table={builderOptions.table} />
+      )}
       <OtelVersionSelect
         enabled={builderState.otelEnabled}
         onEnabledChange={(e) => builderOptionsDispatch(setOtelEnabled(e))}
@@ -250,13 +254,14 @@ interface LogMessageLikeInputProps {
 }
 
 const LogMessageLikeInput = (props: LogMessageLikeInputProps) => {
-  const [input, setInput] = useState<string>('');
   const { logMessageLike, onChange } = props;
-  const { label, tooltip, clearButton } = allLabels.components.LogsQueryBuilder.logMessageFilter;
-
-  useEffect(() => {
+  const [input, setInput] = useState<string>(logMessageLike);
+  const [prevLogMessageLike, setPrevLogMessageLike] = useState(logMessageLike);
+  if (logMessageLike !== prevLogMessageLike) {
+    setPrevLogMessageLike(logMessageLike);
     setInput(logMessageLike);
-  }, [logMessageLike]);
+  }
+  const { label, tooltip, clearButton } = allLabels.components.LogsQueryBuilder.logMessageFilter;
 
   return (
     <InlineFieldRow>

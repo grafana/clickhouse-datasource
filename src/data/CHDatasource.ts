@@ -5,12 +5,15 @@ import {
   DataQueryError,
   DataQueryRequest,
   DataQueryResponse,
+  DataSourceGetDrilldownsApplicabilityOptions,
   DataSourceInstanceSettings,
   DataSourceWithLogsContextSupport,
   DataSourceWithLogsLabelTypesSupport,
   DataSourceWithQueryModificationSupport,
   DataSourceWithSupplementaryQueriesSupport,
   DataSourceWithToggleableQueryFiltersSupport,
+  dateTime,
+  DrilldownsApplicability,
   Field,
   getTimeZone,
   getTimeZoneInfo,
@@ -34,7 +37,7 @@ import LogsContextPanel from 'components/LogsContextPanel';
 import { cloneDeep, isString } from 'lodash';
 import otel from 'otel';
 import { createElement as createReactElement, ReactNode } from 'react';
-import { catchError, concatMap, firstValueFrom, Observable, of } from 'rxjs';
+import { catchError, concatMap, firstValueFrom, from, mergeMap, Observable, of } from 'rxjs';
 import { CHConfig, ConfigMode, SignalType } from 'types/config';
 import {
   AggregateColumn,
@@ -44,6 +47,9 @@ import {
   Filter,
   FilterOperator,
   LinkTable,
+  MetricLabel,
+  MetricLabelSource,
+  MetricType,
   OrderByDirection,
   QueryBuilderOptions,
   StringFilter,
@@ -56,7 +62,21 @@ import {
 } from 'types/queryBuilder';
 import { CHBuilderQuery, CHQuery, EditorType } from 'types/sql';
 import { pluginVersion } from 'utils/version';
-import { AdHocFilter } from './adHocFilter';
+import {
+  getConfiguredMetricTables,
+  getMetricCatalogSql,
+  getMetricHealthSql,
+  getMetricLabelKeysSql,
+  getMetricTableFeatures,
+  getMetricLabelValuesSql,
+  getSummaryQuantilesSql,
+  MetricCatalogEntry,
+  MetricHealth,
+  MetricTableFeatures,
+  MetricTables,
+  resolveMetricTables,
+} from './metrics';
+import { AdHocFilter, FilterApplicability, leftOutFiltersNotice } from './adHocFilter';
 import {
   buildLogLevelAggregateExpressions,
   DEFAULT_LOGS_ALIAS,
@@ -73,15 +93,22 @@ import {
   getTableIdentifier,
   isStringType,
   logAliasToColumnHints,
+  escapeCHStringLiteral,
 } from './sqlGenerator';
+
+// Re-exported for existing imports; the implementation lives with the other SQL escaping helpers.
+export { escapeCHStringLiteral };
 import { buildJSONPathAccess, mintJSONAdhocKey, parseJSONAdhocKey } from './jsonPath';
 import { planSqlLogsVolume } from './logsVolumeSql';
 import {
   foldDiscoveredLogFieldsIntoLabels,
+  foldSqlLogFieldsIntoLabels,
   labelsFieldName,
   mapGrafanaFormatToQueryType,
   transformQueryResponseWithTraceAndLogLinks,
 } from './utils';
+import { transformMetricHeatmapFrames } from './metricsHeatmap';
+import { transformMetricSeriesNames } from './metricsSeriesNames';
 import { CHVariableSupport } from './CHVariableSupport';
 import { createAnnotationSupport } from './CHAnnotationSupport';
 import { parseDistributedTarget } from './tableKeys';
@@ -110,6 +137,22 @@ const isAttributeColumnType = (type?: string): boolean => Boolean(type?.startsWi
 // companion actually exposes all of them.
 const TRACE_TIMESTAMP_TABLE_REQUIRED_COLUMNS = ['Start', 'End', 'TraceId'];
 
+// The columns of system.functions that the SQL editor reads.
+const SQL_FUNCTION_COLUMNS = [
+  'name',
+  'is_aggregate',
+  'case_insensitive',
+  'alias_to',
+  'origin',
+  'description',
+  'syntax',
+  'arguments',
+  'returned_value',
+  'examples',
+  'categories',
+] as const;
+type SqlFunctionColumn = (typeof SQL_FUNCTION_COLUMNS)[number];
+
 // Row cap for the Map-key discovery probe on free-form tables (no known time
 // column to prune by). Bounds the scan to a sample instead of the whole column.
 const MAP_KEY_PROBE_ROW_SAMPLE = 100000;
@@ -118,6 +161,9 @@ const MAP_KEY_PROBE_ROW_SAMPLE = 100000;
 const ADHOC_PROBE_TIME_WINDOW = 'INTERVAL 6 HOUR';
 const JSON_PATH_SUGGESTION_LIMIT = 5000;
 const VALUE_SUGGESTION_TIMEOUT_S = 5;
+// A query that places ad-hoc filters itself with the $__adHocFilters macro; the
+// same test applyTemplateVariables makes.
+const ADHOC_FILTERS_MACRO = /\$__adHocFilters\s*\(\s*['"](.+?)['"]\s*\)/;
 
 /** Options for the filter value suggestions of the query builder. */
 export interface DistinctValueOptions {
@@ -279,6 +325,9 @@ export class Datasource
   // Bare table names whose Map/JSON column kinds are already resolved — avoids
   // redundant system.columns lookups.
   private attributeSchemaFetched: Set<string> = new Set();
+  // Column fetches in flight for ad-hoc filters, keyed by table, so the panels
+  // of a dashboard that read the same table share one DESC TABLE.
+  private readonly adHocColumnFetches = new Map<string, Promise<void>>();
   private static readonly TRACE_TIMESTAMP_TABLE_CACHE_TTL_MS = 30 * 1000;
   // Caches the in-flight or resolved existence check for the `<table>_trace_id_ts`
   // companion, keyed by the qualified companion table name (`${database}.${table}${suffix}`)
@@ -706,13 +755,13 @@ export class Datasource
       }
 
       const useJSON = Boolean(templateSrvVariables.find((v) => v.name === 'clickhouse_adhoc_use_json'));
-      const tableQualifiedKeys = !this.settings.jsonData.hideTableNameInAdhocFilters;
+      const tableQualifiedKeys = this.adHocKeysAreTableQualified();
 
       // Check if query contains $__adHocFilters macro
       const hasMacro = /\$__adHocFilters\s*\(\s*['"](.+?)['"]\s*\)/.test(rawQuery);
 
       // Apply $__adHocFilters macro before automatic filter application
-      rawQuery = this.applyAdHocFiltersMacro(rawQuery, filters, useJSON);
+      rawQuery = this.applyAdHocFiltersMacro(rawQuery, filters, useJSON, tableQualifiedKeys);
 
       // Only apply automatic filters if the macro was not used
       if (!hasMacro) {
@@ -794,13 +843,18 @@ export class Datasource
           phrase = '1=1';
         }
       }
-      rawQuery = rawQuery.replace(`${macro}${params[0]},${params[1]})`, phrase);
+      rawQuery = rawQuery.replace(`${macro}${params[0]},${params[1]})`, () => phrase);
       macroIndex = rawQuery.lastIndexOf(macro);
     }
     return rawQuery;
   }
 
-  applyAdHocFiltersMacro(rawQuery: string, filters: AdHocVariableFilter[], useJSON = false): string {
+  applyAdHocFiltersMacro(
+    rawQuery: string,
+    filters: AdHocVariableFilter[],
+    useJSON = false,
+    tableQualifiedKeys = true
+  ): string {
     if (!rawQuery) {
       return rawQuery;
     }
@@ -822,7 +876,7 @@ export class Datasource
         return match; // Return original if no valid table names found
       }
 
-      const filterStr = this.adHocFilter.buildFilterString(filters, useJSON);
+      const filterStr = this.adHocFilter.buildFilterString(filters, useJSON, undefined, tableQualifiedKeys);
       if (filterStr === '') {
         return 'additional_table_filters={}';
       }
@@ -1352,6 +1406,173 @@ export class Datasource
     return traceConfig.traceIdColumn;
   }
 
+  getDefaultMetricsDatabase(): string {
+    return this.settings.jsonData.metrics?.defaultDatabase || this.getDefaultDatabase();
+  }
+
+  /** The configured metric table names, with the exporter defaults for unset ones. */
+  getConfiguredMetricTables(): Record<MetricType, string> {
+    return getConfiguredMetricTables(this.settings.jsonData.metrics);
+  }
+
+  /**
+   * Runs a metadata query of the metrics editor as a table. Unlike runQuery, a failed query rejects
+   * instead of resolving with no rows, so the editor shows the error rather than an empty list, and
+   * nothing empty gets cached.
+   */
+  private async fetchMetricsFrame(rawSql: string): Promise<DataFrame> {
+    const response = await firstValueFrom(
+      this.query({
+        targets: [{ rawSql, format: 1, refId: 'metrics-metadata' }],
+        range: this.metricsLookupRange(),
+      } as DataQueryRequest<CHQuery>)
+    );
+    const error = response.errors?.[0];
+    if (error) {
+      throw new Error(error.message || 'Query failed');
+    }
+    return response.data[0] || { fields: [], length: 0 };
+  }
+
+  /**
+   * The range of the metrics editor's metadata lookups. A page without a dashboard range, such as a
+   * new alert rule, falls back to the last 6 hours, the window the discovery queries already read.
+   */
+  private metricsLookupRange(): TimeRange {
+    const range = (getTemplateSrv() as any).timeRange as TimeRange | undefined;
+    if (range?.from && range?.to) {
+      return range;
+    }
+    const to = dateTime();
+    const from = dateTime(to.valueOf() - 6 * 60 * 60 * 1000);
+    return { from, to, raw: { from: from.toISOString(), to: to.toISOString() } };
+  }
+
+  /** The values of a metadata query's column, by name. */
+  private async fetchMetricsColumns(rawSql: string): Promise<(name: string) => unknown[]> {
+    const frame = await this.fetchMetricsFrame(rawSql);
+    return (name) => frame.fields.find((f) => f.name === name)?.values ?? [];
+  }
+
+  /** Memoized metadata lookups; a failed lookup is dropped so the next call retries it. */
+  private metricsCache = new Map<string, Promise<unknown>>();
+  private cachedMetricsLookup<T>(key: string, load: () => Promise<T>): Promise<T> {
+    let promise = this.metricsCache.get(key) as Promise<T> | undefined;
+    if (!promise) {
+      promise = load();
+      promise.catch(() => this.metricsCache.delete(key));
+      this.metricsCache.set(key, promise);
+    }
+    return promise;
+  }
+
+  /**
+   * The metric tables that exist, by type. Looked up once per data source instance, since the
+   * exporter creates its tables up front. A database without a single metric table is not cached:
+   * a dashboard opened before the exporter created them would otherwise stay empty for the life of
+   * the data source, reload button included.
+   */
+  resolveMetricTables(): Promise<MetricTables> {
+    const database = this.getDefaultMetricsDatabase();
+    const key = `tables:${database}`;
+    return this.cachedMetricsLookup(key, async () => {
+      const column = await this.fetchMetricsColumns(`SHOW TABLES FROM ${escapeIdentifier(database)}`);
+      const tables = column('name').map(String);
+      const resolved = resolveMetricTables(this.getConfiguredMetricTables(), tables);
+      if (Object.keys(resolved).length === 0) {
+        this.metricsCache.delete(key);
+      }
+      return resolved;
+    });
+  }
+
+  /** The metrics with data in the last 6 hours of the dashboard time range, across every metric table. */
+  async fetchMetricCatalog(): Promise<MetricCatalogEntry[]> {
+    const rawSql = getMetricCatalogSql(this.getDefaultMetricsDatabase(), await this.resolveMetricTables());
+    if (!rawSql) {
+      return [];
+    }
+    const column = await this.fetchMetricsColumns(rawSql);
+    const [types, units, descriptions, monotonic] = ['type', 'unit', 'description', 'monotonic'].map(column);
+    return column('name').map((name, i) => ({
+      name: String(name),
+      type: types[i] as MetricType,
+      unit: String(units[i] ?? ''),
+      description: String(descriptions[i] ?? ''),
+      isMonotonic: Boolean(Number(monotonic[i])),
+    }));
+  }
+
+  /** The optional features of a metric table, such as JSON attribute columns. */
+  async getMetricTableFeatures(database: string, table: string): Promise<MetricTableFeatures> {
+    const columns = await this.getColumnsCached(database, table);
+    // A failed DESC TABLE resolves with no columns, which reads as a table without an attribute
+    // column, so it is reported instead. The empty list is not kept, so the next pick reads again.
+    if (columns.length === 0) {
+      this._columnCache.delete(this.columnCacheKey(database, table));
+      throw new Error(
+        `Could not read the columns of ${table}. Check that the table exists and that the account can read it.`
+      );
+    }
+    return getMetricTableFeatures(columns);
+  }
+
+  /** The attribute keys a metric has, by source. Empty when key discovery is turned off. */
+  async fetchMetricLabelKeys(
+    database: string,
+    table: string,
+    metricName: string,
+    jsonAttributes?: boolean
+  ): Promise<MetricLabel[]> {
+    if (!this.isMapKeysDiscoveryEnabled()) {
+      return [];
+    }
+    const column = await this.fetchMetricsColumns(getMetricLabelKeysSql(database, table, metricName, jsonAttributes));
+    const sources = column('source');
+    return column('key').map((key, i) => ({ source: sources[i] as MetricLabelSource, key: String(key) }));
+  }
+
+  async fetchMetricLabelValues(
+    database: string,
+    table: string,
+    metricName: string,
+    label: MetricLabel,
+    jsonAttributes?: boolean
+  ): Promise<string[]> {
+    const column = await this.fetchMetricsColumns(
+      getMetricLabelValuesSql(database, table, metricName, label, jsonAttributes)
+    );
+    return column('value').map(String);
+  }
+
+  async fetchSummaryQuantiles(database: string, table: string, metricName: string): Promise<number[]> {
+    const column = await this.fetchMetricsColumns(getSummaryQuantilesSql(database, table, metricName));
+    return column('quantile').map(Number).filter(Number.isFinite);
+  }
+
+  /**
+   * Export interval and shared series of a metric over the last 15 minutes. Cached, since the
+   * editor reads it when a metric is picked and again to show the warning.
+   */
+  fetchMetricHealth(
+    database: string,
+    table: string,
+    metricName: string,
+    type: MetricType,
+    features: MetricTableFeatures = {}
+  ): Promise<MetricHealth> {
+    const key = `health:${database}.${table}:${type}:${metricName}:${JSON.stringify(features)}`;
+    return this.cachedMetricsLookup(key, async () => {
+      const column = await this.fetchMetricsColumns(getMetricHealthSql(database, table, metricName, type, features));
+      const exportInterval = Number(column('export_interval')[0]);
+      return {
+        exportInterval: Number.isFinite(exportInterval) && exportInterval > 0 ? Math.round(exportInterval) : undefined,
+        sharedSeries: Number(column('shared_series')[0] ?? 0),
+        series: Number(column('series')[0] ?? 0),
+      };
+    });
+  }
+
   async fetchDatabases(): Promise<string[]> {
     return this.fetchData('SHOW DATABASES');
   }
@@ -1678,13 +1899,15 @@ export class Datasource
   }
 
   /**
-   * Fetches SQL functions from server.
+   * Fetches SQL functions from server. The COLUMNS matcher reads only the columns of
+   * system.functions that the server has: ClickHouse 22.8 has no description, syntax,
+   * arguments, returned_value, examples or categories (23.3 has description, 23.8 all of
+   * them), and naming a missing column fails the whole query, which left the editor without
+   * function suggestions.
    */
   async fetchSqlFunctions(): Promise<SqlFunction[]> {
     const rawSql = `
-      SELECT
-        name, is_aggregate, case_insensitive, alias_to, origin, description,
-        syntax, arguments, returned_value, examples, categories
+      SELECT COLUMNS('^(${SQL_FUNCTION_COLUMNS.join('|')})$')
       FROM system.functions
       LIMIT 10000
     `;
@@ -1692,19 +1915,21 @@ export class Datasource
     if (frame.fields?.length === 0) {
       return [];
     }
-    const view = new DataFrameView(frame);
+    const view = new DataFrameView<Partial<Record<SqlFunctionColumn, unknown>>>(frame);
+    const text = (value: unknown) => (value === undefined || value === null ? '' : String(value));
     const sqlFunctions: SqlFunction[] = view.map((item) => ({
-      name: String(item[0]),
-      isAggregate: Boolean(item[1]),
-      caseInsensitive: Boolean(item[2]),
-      aliasTo: String(item[3]),
-      origin: String(item[4]),
-      description: String(item[5]),
-      syntax: String(item[6]),
-      arguments: String(item[7]),
-      returnedValue: String(item[8]),
-      examples: String(item[9]),
-      categories: String(item[10]),
+      name: text(item.name),
+      isAggregate: Boolean(item.is_aggregate),
+      caseInsensitive: Boolean(item.case_insensitive),
+      aliasTo: text(item.alias_to),
+      // A server without the column predates user-defined functions, so all of its functions are system ones.
+      origin: item.origin === undefined ? 'System' : text(item.origin),
+      description: text(item.description),
+      syntax: text(item.syntax),
+      arguments: text(item.arguments),
+      returnedValue: text(item.returned_value),
+      examples: text(item.examples),
+      categories: text(item.categories),
     }));
 
     return sqlFunctions;
@@ -1882,9 +2107,12 @@ export class Datasource
     // an empty statement that ClickHouse rejects with a 400. Skip only that transient case. Every
     // other query type runs as before, so an empty or invalid SQL-editor query still surfaces its
     // error to the user instead of being dropped silently.
-    const isBuilderLogsQuery =
-      query.editorType === EditorType.Builder && (query as CHBuilderQuery).builderOptions?.queryType === QueryType.Logs;
-    if (isBuilderLogsQuery && !(query.rawSql && query.rawSql.trim().length > 0)) {
+    // A metrics builder query likewise has no SQL until a metric is picked.
+    const builderOptions =
+      query.editorType === EditorType.Builder ? (query as CHBuilderQuery).builderOptions : undefined;
+    const isBuilderLogsQuery = builderOptions?.queryType === QueryType.Logs;
+    const isBuilderMetricsQuery = builderOptions?.queryType === QueryType.TimeSeries && Boolean(builderOptions.metric);
+    if ((isBuilderLogsQuery || isBuilderMetricsQuery) && !(query.rawSql && query.rawSql.trim().length > 0)) {
       return false;
     }
 
@@ -1892,6 +2120,17 @@ export class Datasource
   }
 
   query(request: DataQueryRequest<CHQuery>): Observable<DataQueryResponse> {
+    // Ad-hoc filters leave out a column that a query's table does not have, so
+    // the tables' columns have to be known before applyTemplateVariables renders
+    // the filters. Only the first request for a table waits for them.
+    const columnsLoaded = this.loadAdHocFilterColumns(request);
+    if (columnsLoaded) {
+      return from(columnsLoaded).pipe(mergeMap(() => this.runRequest(request)));
+    }
+    return this.runRequest(request);
+  }
+
+  private runRequest(request: DataQueryRequest<CHQuery>): Observable<DataQueryResponse> {
     const targets = request.targets.map((t) => ({
       ...t,
       meta: {
@@ -1911,6 +2150,10 @@ export class Datasource
         concatMap(async (res: DataQueryResponse) => {
           let transformed = await transformQueryResponseWithTraceAndLogLinks(this, request, res);
           transformed = foldDiscoveredLogFieldsIntoLabels(this, request, transformed);
+          transformed = foldSqlLogFieldsIntoLabels(this, request, transformed);
+          transformed = transformMetricSeriesNames(request, transformed);
+          transformed = transformMetricHeatmapFrames(request, transformed);
+          this.addAdHocFilterNotices(request, transformed);
           if (hasLogsVolumeTargets) {
             return { ...transformed, data: splitLogsVolumeFrames(transformed.data, Datasource.logVolumePrefix) };
           }
@@ -1962,6 +2205,134 @@ export class Datasource
       return [];
     }
     return frame?.fields[0]?.values.map((text) => text);
+  }
+
+  /**
+   * Tells Grafana which ad-hoc filters apply to `queries`, by the rules
+   * applyTemplateVariables applies them with, so a dashboard can show the
+   * filters a panel leaves out. Grafana also asks once with every query on the
+   * dashboard and drops a filter reported as not applicable from all of them,
+   * so a filter is applicable when it applies to at least one of the queries.
+   */
+  async getDrilldownsApplicability(
+    options?: DataSourceGetDrilldownsApplicabilityOptions<CHQuery>
+  ): Promise<DrilldownsApplicability[]> {
+    const filters = options?.filters ?? [];
+    const statements = (options?.queries ?? [])
+      .filter((query) => this.filterQuery(query))
+      .map((query) => this.interpolateForAdHocFilters(query))
+      .filter((sql) => sql !== '');
+    if (filters.length === 0 || statements.length === 0) {
+      return [];
+    }
+    await this.loadTableColumns(statements);
+
+    const perQuery = statements.map((sql) => this.adHocFilterApplicability(sql, filters));
+    return filters.map((filter, i) => {
+      const results = perQuery.map((applicability) => applicability[i]);
+      if (results.some((result) => result.applies)) {
+        return { key: filter.key, origin: filter.origin, applicable: true };
+      }
+      const reasons = [...new Set(results.map((result) => result.reason))];
+      return { key: filter.key, origin: filter.origin, applicable: false, reason: reasons.join(' ') };
+    });
+  }
+
+  // Whether each of `filters` applies to `sql`, by the rules applyTemplateVariables
+  // applies them with. A query that places the filters itself with the
+  // $__adHocFilters macro takes every one.
+  private adHocFilterApplicability(sql: string, filters: AdHocVariableFilter[]): FilterApplicability[] {
+    if (ADHOC_FILTERS_MACRO.test(sql)) {
+      return filters.map(() => ({ applies: true }));
+    }
+    const templateSrvVariables = getTemplateSrv().getVariables() || [];
+    const useJSON = Boolean(templateSrvVariables.find((v) => v.name === 'clickhouse_adhoc_use_json'));
+    return this.adHocFilter.applicability(sql, filters, useJSON, this.adHocKeysAreTableQualified());
+  }
+
+  // Adds a notice to the frames of each query that leaves ad-hoc filters out, so
+  // a panel that shows data without a filter says so. Grafana shows it in the
+  // panel header and in the query editor row.
+  private addAdHocFilterNotices(request: DataQueryRequest<CHQuery>, response: DataQueryResponse) {
+    const filters = request.filters ?? [];
+    if (filters.length === 0) {
+      return;
+    }
+    const notices = new Map<string, string>();
+    for (const target of request.targets) {
+      const sql = this.filterQuery(target) ? this.interpolateForAdHocFilters(target, request.scopedVars) : '';
+      const text = sql === '' ? undefined : leftOutFiltersNotice(filters, this.adHocFilterApplicability(sql, filters));
+      if (text) {
+        notices.set(target.refId, text);
+      }
+    }
+    for (const frame of (response.data as DataFrame[]) || []) {
+      const text = notices.get(frame.refId ?? '');
+      if (text) {
+        frame.meta = { ...frame.meta, notices: [...(frame.meta?.notices ?? []), { severity: 'info', text }] };
+      }
+    }
+  }
+
+  /**
+   * Fetches the columns of the tables the queries of a request with ad-hoc
+   * filters read, when they are not known yet. Undefined when there is nothing
+   * to fetch.
+   */
+  private loadAdHocFilterColumns(request: DataQueryRequest<CHQuery>): Promise<void> | undefined {
+    if (!request.filters?.length || this.adHocFiltersStatus === AdHocFilterStatus.disabled) {
+      return undefined;
+    }
+    const statements = request.targets
+      .filter((target) => this.filterQuery(target))
+      .map((target) => this.interpolateForAdHocFilters(target, request.scopedVars));
+    return this.loadTableColumns(statements);
+  }
+
+  private loadTableColumns(statements: string[]): Promise<void> | undefined {
+    const tables = new Set(
+      statements
+        .filter((sql) => !ADHOC_FILTERS_MACRO.test(sql))
+        .map((sql) => this.adHocFilter.resolveTargetTable(sql))
+        // A table name still holding a variable cannot be described.
+        .filter((table) => table !== '' && !table.includes('$') && !this.adHocFilter.hasTableColumns(table))
+    );
+    if (tables.size === 0) {
+      return undefined;
+    }
+    return Promise.all([...tables].map((table) => this.fetchAdHocTableColumns(table))).then(() => undefined);
+  }
+
+  // Records the columns of `table` on the AdHocFilter. When DESC TABLE fails the
+  // table stays unknown, so its queries keep every filter and the next request
+  // tries again.
+  private fetchAdHocTableColumns(table: string): Promise<void> {
+    let pending = this.adHocColumnFetches.get(table);
+    if (!pending) {
+      const dot = table.indexOf('.');
+      const database = dot === -1 ? undefined : table.slice(0, dot);
+      pending = this.fetchColumnsFromTable(database, table.slice(dot + 1))
+        .then((columns) => {
+          // A failed query comes back as an empty frame, and a table always has columns.
+          if (columns.length > 0) {
+            this.adHocFilter.setTableColumns(
+              table,
+              columns.map((c) => c.name)
+            );
+          }
+        })
+        .catch((err) => console.warn(`Failed to fetch the columns of ${table} for ad hoc filters:`, err))
+        .finally(() => this.adHocColumnFetches.delete(table));
+      this.adHocColumnFetches.set(table, pending);
+    }
+    return pending;
+  }
+
+  // The SQL of `query` interpolated as applyTemplateVariables interpolates it
+  // before adding ad-hoc filters, which is enough to tell the table it reads.
+  private interpolateForAdHocFilters(query: CHQuery, scopedVars: ScopedVars = {}): string {
+    const sql = this.applyConditionalAll(query.rawSql || '', getTemplateSrv().getVariables() || []);
+    return this.replace(sql, scopedVars) || '';
   }
 
   async getTagKeys(): Promise<MetricFindValue[]> {
@@ -2094,6 +2465,10 @@ export class Datasource
    * database that getDefaultDatabase coerces to.
    */
   private getDefaultAdhocSource(): string | undefined {
+    if (!this.settings.jsonData.defaultDatabase && this.isSingleTableMode() && this.getSignalType() === 'metrics') {
+      // Metrics span several tables, so ad hoc keys are discovered across the metrics database.
+      return this.getDefaultMetricsDatabase();
+    }
     if (!this.settings.jsonData.defaultDatabase && this.isSingleTableMode()) {
       const isTraces = this.getSignalType() === 'traces';
       const signalDb = isTraces ? this.getDefaultTraceDatabase() : this.getDefaultLogsDatabase();
@@ -2501,6 +2876,19 @@ export class Datasource
     return null;
   }
 
+  // Whether ad hoc filter keys start with a table name, as in `logs.level`. Applying the filters and
+  // telling which of them apply read the keys by this one rule.
+  private adHocKeysAreTableQualified(): boolean {
+    return !this.settings.jsonData.hideTableNameInAdhocFilters && !this.tagKeysAreFieldNames();
+  }
+
+  // getTagKeys offers the field names of a plain query source as keys, with no
+  // table name in front, whatever hideTableNameInAdhocFilters says.
+  private tagKeysAreFieldNames(): boolean {
+    const { type, source } = this.getTagSource();
+    return type === TagType.query && !source?.includes('$__adhoc_column');
+  }
+
   private getTagSource() {
     // @todo https://github.com/grafana/grafana/issues/13109
     const ADHOC_VAR = '$clickhouse_adhoc_query';
@@ -2792,9 +3180,9 @@ export class Datasource
    * (e.g. "ResourceAttributes.service.name"). This method tells Grafana
    * how to bucket those keys into named, collapsible sections.
    *
-   * Unprefixed keys (folded Columns or a table's own `labels` map) return
-   * null. On a row with labels, Grafana renders plain fields such as the
-   * level only in the null group.
+   * Unprefixed keys (folded Columns, the folded plain columns of a SQL logs
+   * query, or a table's own `labels` map) return null. On a row with labels,
+   * Grafana renders plain fields such as the level only in the null group.
    *
    * Strings are plain English; the plugin codebase does not currently
    * use `@grafana/i18n`, so a future i18n pass would localize these
@@ -2852,6 +3240,7 @@ const CONNECTION_ERROR_HINTS: Record<string, string> = {
   timeout:
     'Check that the ClickHouse server is reachable and consider increasing the dial timeout in the connection settings.',
   config: 'Check that all required fields are correctly filled in.',
+  table: 'Check the database and table names in the logs or traces settings of this data source.',
 };
 
 function getConnectionErrorHint(category: string, detail: string): string | undefined {
@@ -2893,14 +3282,6 @@ function isJSONColumnType(type: string | undefined): boolean {
 // Shared empty set returned when a table is known to have no attribute columns
 // of a given kind — avoids per-call allocation.
 const EMPTY_COLUMN_SET: ReadonlySet<string> = new Set();
-
-// Escape a string for embedding inside a single-quoted ClickHouse string
-// literal: backslash and single quote are the only characters that need
-// escaping. Use when interpolating an untrusted identifier (e.g. a Map key
-// from system.columns) into raw SQL.
-export function escapeCHStringLiteral(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-}
 
 enum AdHocFilterStatus {
   none = 0,

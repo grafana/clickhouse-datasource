@@ -7,23 +7,28 @@ on:
       - edited
       - synchronize
       - reopened
+  merge_group:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group on purpose. Renovate opens a PR and edits its body seconds
+# later, so the opened and edited runs overlap. Cancelling one (or a queued one
+# being replaced, with cancel-in-progress: false) leaves a `cancelled` check run on
+# the commit, and Renovate counts the branch as pending until it's gone, so
+# automerge never happens. The job takes seconds, so letting every run finish is cheap.
 
 jobs:
   check-title:
     name: Validate Conventional Commits format
+    # A skipped job satisfies the required check in merge groups.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
     steps:
       - name: Validate PR title
-        uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        uses: amannn/action-semantic-pull-request@c5e23b7e584519ee15caa684cf60d056aa9f035f # v6.1.3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
