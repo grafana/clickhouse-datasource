@@ -172,6 +172,10 @@ test.describe('Toggleable log filters in Explore', () => {
 
   test.describe('Builder mode (Logs)', () => {
     test.beforeEach(async ({ page, explorePage }) => {
+      // The setup picks five builder fields, runs the query and opens a log row: about 10 seconds
+      // on a quiet machine. On a busy CI runner it has run past the 30-second test timeout, each
+      // time at a different step, so it gets three times as long.
+      test.slow();
       await page.goto(exploreUrl({ queryType: QueryType.Logs, from: FIXTURE_FROM_ISO, to: FIXTURE_TO_ISO }));
       await switchToBuilderMode(page, QueryType.Logs);
       await configureBuilderLogsAgainstFixture(page);
