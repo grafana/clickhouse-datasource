@@ -4,7 +4,7 @@
 # plugin. All logic lives in grafana/data-sources-ci-workflows.
 
 name: Plugins - Publish plugin
-run-name: Publish ${{ inputs.branch }} to ${{ inputs.environment }} by @${{ github.actor }}
+run-name: Publish ${{ inputs.branch }} scoped to ${{ inputs.scope }} by @${{ github.actor }}
 
 on:
   release:
@@ -14,8 +14,8 @@ on:
       branch:
         description: Branch to publish from. Can be used to deploy PRs to dev
         default: main
-      environment:
-        description: Environment will always publish to all waves (dev + ops + prod). Cloud will publish scoped only to Grafana Cloud, On Prem will publish with Universal scope. Please use Cloud unless emergency fix needed for On Prem customer.
+      scope:
+        description: Publishing always targets all waves (dev + ops + prod). Cloud publishes scoped only to Grafana Cloud, On Prem publishes with Universal scope. Please use Cloud unless an emergency fix is needed for an On Prem customer.
         required: true
         type: choice
         default: "cloud (recommended)"
@@ -45,10 +45,10 @@ jobs:
       golangci-lint-version: '2.15.0'
       # On a release event these dispatch inputs are empty and the shared
       # workflow's docs job reads github.event.release instead. On dispatch, the
-      # environment choice maps to publishing scopes (Cloud vs On Prem/universal),
+      # scope choice maps to publishing scopes (Cloud vs On Prem/universal),
       # while the catalog environment is always prod.
       branch: ${{ github.event.inputs.branch }}
       environment: prod
-      scopes: ${{ github.event.inputs.environment == 'cloud (recommended)' && 'grafana_cloud' || 'universal' }}
+      scopes: ${{ github.event.inputs.scope == 'cloud (recommended)' && 'grafana_cloud' || 'universal' }}
       docs-only: ${{ github.event.inputs.docs-only == 'true' }}
     secrets: inherit
