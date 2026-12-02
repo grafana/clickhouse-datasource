@@ -129,6 +129,7 @@ test.describe('SQL editor markers for a query ClickHouse rejected', () => {
     await expect.poll(() => queryErrorMarkers(page)).toEqual([]);
   });
 
+  // cspell:ignore levl
   test('marks an unknown column named by the failed run', async ({ page }) => {
     const sql = 'SELECT levl FROM e2e_test.events';
     await page.goto(exploreUrl());
