@@ -206,11 +206,10 @@ test.describe('Query builder to executed SQL wiring', () => {
       // to IS NOT NULL, so the operator is picked after the column.
       await pickComboboxOption(page, keyCombobox, 'level');
       await pickComboboxOption(page, operatorCombobox(), '!=');
-      // The single string value Input has no accessible name, but it is the
-      // only plain textbox in the row (the Combobox inputs have role combobox).
-      const singleValueInput = filterRow.getByRole('textbox');
-      await singleValueInput.fill('info');
-      await singleValueInput.blur();
+      const singleValueCombobox = filterRow
+        .getByTestId('query-builder-filters-single-string-value-container')
+        .getByRole('combobox');
+      await pickComboboxOption(page, singleValueCombobox, 'info');
 
       await expect(sqlPreview(page)).toContainText(`WHERE ( level != 'info' )`);
       let body = await runQueryAndGetBody(page, explorePage);
@@ -218,11 +217,17 @@ test.describe('Query builder to executed SQL wiring', () => {
       expect(rowCount(body)).toBe(5);
 
       // Phase 2: level IN ('error', 'warn'). Switching to a multi-value
-      // operator converts the value editor to the comma separated Input.
+      // operator keeps 'info' as the first value, so remove it first.
       await pickComboboxOption(page, operatorCombobox(), 'IN');
-      const multiValueInput = page.getByPlaceholder('comma separated values');
-      await multiValueInput.fill('error,warn');
-      await multiValueInput.blur();
+      await expect(sqlPreview(page)).toContainText(`WHERE ( level IN ('info') )`);
+      await filterRow.getByRole('button', { name: 'Remove info', exact: true }).click();
+      const multiValueCombobox = filterRow
+        .getByTestId('query-builder-filters-multi-string-value-container')
+        .getByRole('combobox');
+      await multiValueCombobox.click();
+      await page.getByRole('option', { name: 'error', exact: true }).click();
+      await page.getByRole('option', { name: 'warn', exact: true }).click();
+      await page.keyboard.press('Escape');
 
       await expect(sqlPreview(page)).toContainText(`WHERE ( level IN ('error', 'warn') )`);
       body = await runQueryAndGetBody(page, explorePage);
@@ -233,7 +238,7 @@ test.describe('Query builder to executed SQL wiring', () => {
       // operator, so it is re-picked before entering the value.
       await pickComboboxOption(page, keyCombobox, 'message');
       await pickComboboxOption(page, operatorCombobox(), 'LIKE');
-      const likeValueInput = filterRow.getByRole('textbox');
+      const likeValueInput = filterRow.getByTestId('query-builder-filters-single-string-value-input');
       await likeValueInput.fill('Scheduled');
       await likeValueInput.blur();
 
