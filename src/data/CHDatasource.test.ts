@@ -4847,6 +4847,11 @@ describe('ClickHouseDatasource', () => {
       }) as CHBuilderQuery;
 
       expect(toggled.builderOptions.filters).toHaveLength(1);
+      expect(toggled.builderOptions.filters?.[0]).toMatchObject({
+        key: 'SpanAttributes',
+        mapKey: 'http.method',
+        type: 'Map(String, String)',
+      });
       expect(datasource.queryHasFilter(toggled, { key: 'SpanAttributes.http.method', value: 'GET' })).toBe(true);
     });
 
