@@ -1095,8 +1095,26 @@ export class Datasource
     const argsSubstr = query.substring(argsIndex, query.length);
     for (let i = 0; i < argsSubstr.length; i++) {
       const char = argsSubstr[i];
+      if (char === '-' && argsSubstr[i + 1] === '-') {
+        // A line comment runs to the end of the line.
+        const end = argsSubstr.indexOf('\n', i);
+        if (end === -1) {
+          break;
+        }
+        i = end;
+        continue;
+      }
+      if (char === '/' && argsSubstr[i + 1] === '*') {
+        // A block comment runs to its closing marker; an unclosed one swallows the rest of the text.
+        const end = argsSubstr.indexOf('*/', i + 2);
+        if (end === -1) {
+          break;
+        }
+        i = end + 1;
+        continue;
+      }
       if (char === "'" || char === '"' || char === '`') {
-        // Brackets and commas inside a quoted string or identifier do not delimit arguments.
+        // Brackets and commas inside a quoted string, identifier or comment do not delimit arguments.
         i = skipQuoted(argsSubstr, i);
         continue;
       }
