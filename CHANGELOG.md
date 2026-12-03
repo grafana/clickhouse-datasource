@@ -1,5 +1,30 @@
 # Changelog
 
+## [4.26.0](https://github.com/grafana/clickhouse-datasource/compare/v4.25.0...v4.26.0) (2026-12-03)
+
+
+### 🎉 Features
+
+* **autocomplete:** show function documentation as Markdown ([#2328](https://github.com/grafana/clickhouse-datasource/issues/2328)) ([34883d1](https://github.com/grafana/clickhouse-datasource/commit/34883d1d536a296d481bf998328d5f584ef0a588))
+* **editor:** mark where ClickHouse rejected the query in the SQL editor ([#2319](https://github.com/grafana/clickhouse-datasource/issues/2319)) ([0531846](https://github.com/grafana/clickhouse-datasource/commit/0531846295d81c969cdc3cb93f5bf7a6439709a8))
+
+
+### 🐛 Bug Fixes
+
+* **adhoc:** list values for JSON columns with dots in their names ([#2406](https://github.com/grafana/clickhouse-datasource/issues/2406)) ([7d16df4](https://github.com/grafana/clickhouse-datasource/commit/7d16df433e3cf5823de2f08f0b4109256a5974a2))
+* **autocomplete:** keep select list aliases that are keywords ([#2409](https://github.com/grafana/clickhouse-datasource/issues/2409)) ([638138d](https://github.com/grafana/clickhouse-datasource/commit/638138dd77825ddd1d7b633a752ba094522816b4))
+* **dashboards:** apply every variable filter on the panels it scopes ([#2198](https://github.com/grafana/clickhouse-datasource/issues/2198)) ([4f3d66c](https://github.com/grafana/clickhouse-datasource/commit/4f3d66cfd120f75980d5218538da37d838efaca2))
+
+
+### ✅ Tests
+
+* **e2e:** add coverage for variables, macros, ad hoc filters and panels ([#2124](https://github.com/grafana/clickhouse-datasource/issues/2124)) ([08f12ac](https://github.com/grafana/clickhouse-datasource/commit/08f12ac02a2684feacf3be16b5865ecfe00a9f7c))
+
+
+### 🤖 Continuous Integration
+
+* **publish:** rename the environment input to scope ([#2414](https://github.com/grafana/clickhouse-datasource/issues/2414)) ([7a75da5](https://github.com/grafana/clickhouse-datasource/commit/7a75da51ddfb5c13e22efa9eed5ccab2950a11da))
+
 ## [4.25.0](https://github.com/grafana/clickhouse-datasource/compare/v4.24.0...v4.25.0) (2026-12-02)
 
 
