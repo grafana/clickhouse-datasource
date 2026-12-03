@@ -318,6 +318,22 @@ describe('scanTopLevelSelect', () => {
       expect(scanOk('SELECT NULL AS x FROM t').items).toEqual([{ outputName: 'x' }]);
     });
 
+    it('reads a keyword as an alias', () => {
+      expect(scanOk('SELECT Timestamp AS first, count() AS index, Body AS `table` FROM t').items).toEqual([
+        { outputName: 'first', sourceIdentifier: 'Timestamp' },
+        { outputName: 'index' },
+        { outputName: 'table', sourceIdentifier: 'Body' },
+      ]);
+    });
+
+    it('reads any word after AS as the alias', () => {
+      expect(scanOk('SELECT 1 AS all, 2 AS Null, 3 AS TRUE FROM t').items).toEqual([
+        { outputName: 'all' },
+        { outputName: 'Null' },
+        { outputName: 'TRUE' },
+      ]);
+    });
+
     it('reports no names when the alias is not a single identifier', () => {
       expect(scanOk("SELECT count() AS 'c' FROM t").items).toEqual([{}]);
     });

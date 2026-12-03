@@ -383,7 +383,14 @@ async function fetchTableSuggestions(schema: Schema, range: Range, database: str
 
 // Backtick-quote the segments that are not plain identifiers, so an inserted
 // JSON path such as payload.`weird key` parses.
-const quoteColumnSegments = (name: string): string => name.split('.').map(quoteColumnIfUnsafe).join('.');
+// Written bare, these words are a modifier, an operator or a literal to ClickHouse rather than a
+// column, so a column or alias with one of these names needs quotes.
+const NON_COLUMN_WORDS = new Set(['ALL', 'DISTINCT', 'TOP', 'NOT', 'NULL', 'TRUE', 'FALSE', 'INF', 'NAN']);
+const quoteColumnSegments = (name: string): string =>
+  name
+    .split('.')
+    .map((segment) => (NON_COLUMN_WORDS.has(segment.toUpperCase()) ? `\`${segment}\`` : quoteColumnIfUnsafe(segment)))
+    .join('.');
 
 async function fetchFieldSuggestions(schema: Schema, range: Range, db: string, table: string, prefix?: string) {
   return columnSuggestions(await schema.columns(db, table), range, prefix);

@@ -523,6 +523,22 @@ describe('Suggestions in queries with CTEs', () => {
     expect(await labels(sql)).toEqual(['ServiceName', 'n', 'h']);
   });
 
+  it('suggests the aliases a CTE gives with keywords', async () => {
+    const sql =
+      'WITH x AS (SELECT min(Timestamp) AS first, max(Timestamp) AS last, count() AS index FROM otel.otel_logs) SELECT * FROM x WHERE |';
+    expect(await labels(sql)).toEqual(['first', 'last', 'index']);
+  });
+
+  it('quotes a CTE alias that names no column when written bare', async () => {
+    const fields = await fieldsAt(
+      'WITH x AS (SELECT count() AS null, 1 AS first FROM otel.otel_logs) SELECT * FROM x WHERE |'
+    );
+    expect(fields.map((f) => [f.label, f.insertText])).toEqual([
+      ['null', '`null`'],
+      ['first', 'first'],
+    ]);
+  });
+
   it('follows chained CTEs to the table', async () => {
     const sql = 'WITH a AS (SELECT * FROM otel.otel_logs), b AS (SELECT *, 1 AS one FROM a) SELECT * FROM b WHERE |';
     expect(await labels(sql)).toEqual(['ServiceName', 'Body', 'Timestamp', 'one']);
