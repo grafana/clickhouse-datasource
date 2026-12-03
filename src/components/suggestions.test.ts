@@ -520,7 +520,7 @@ describe('Suggestions for Map keys', () => {
     defaultDatabase: 'otel',
   };
 
-  const suggest = async (sql: string, cursorPosition = sql.length) => {
+  const suggest = async (sql: string, cursorPosition = sql.length, withSchema = schema) => {
     (window as any).monaco = {
       languages: {
         CompletionItemKind: { Function: 1, Field: 3, Variable: 4, Class: 5, Module: 8, Keyword: 13 },
@@ -533,7 +533,7 @@ describe('Suggestions for Map keys', () => {
       startColumn: cursorPosition,
       endColumn: cursorPosition + 1,
     };
-    return getSuggestions(sql, schema, range, cursorPosition, onlyMapKeys);
+    return getSuggestions(sql, withSchema, range, cursorPosition, onlyMapKeys);
   };
   let onlyMapKeys = false;
   const keys = (items: Array<{ label: unknown; insertText: string }>) => items.map((s) => [s.label, s.insertText]);
@@ -586,6 +586,43 @@ describe('Suggestions for Map keys', () => {
     const suggestions = await suggest("SELECT count() FROM otel.otel_logs WHERE `LogAttributes`['ht");
 
     expect(keys(suggestions)).toEqual([['http.status_code', 'http.status_code']]);
+  });
+
+  it('lists the keys of a Map column that a CTE reads with *', async () => {
+    const columns = jest.fn(async (db: string, table: string) =>
+      table === 'otel_logs' ? schema.columns(db, table) : []
+    );
+    const sql = "WITH x AS (SELECT * FROM otel.otel_logs) SELECT * FROM x WHERE LogAttributes['ht";
+
+    const suggestions = await suggest(sql, sql.length, { ...schema, columns });
+
+    expect(keys(suggestions)).toEqual([['http.status_code', 'http.status_code']]);
+    expect(mapKeys).toHaveBeenCalledWith('otel', 'otel_logs', 'LogAttributes');
+    expect(columns).not.toHaveBeenCalledWith(expect.anything(), 'x');
+  });
+
+  it('lists the keys of a Map column whose name is a keyword', async () => {
+    // As Settings in system.query_log.
+    const columns = async () => [column('Settings', 'Map(LowCardinality(String), String)')];
+    const sql = "SELECT query FROM system.query_log WHERE Settings['";
+
+    const suggestions = await suggest(sql, sql.length, { ...schema, columns });
+
+    expect(keys(suggestions)).toEqual([['host.name', 'host.name']]);
+    expect(mapKeys).toHaveBeenCalledWith('system', 'query_log', 'Settings');
+  });
+
+  it('keeps the usual suggestions when no key starts with what is typed, such as a macro', async () => {
+    const labels = (await suggest("SELECT count() FROM otel.otel_logs WHERE LogAttributes['$")).map((s) => s.label);
+
+    expect(labels).toContain('$__timeFilter');
+  });
+
+  it('matches a key with a quote by its escaped form, also half typed', async () => {
+    for (const typed of ['it\\', "it\\'", "it''"]) {
+      const suggestions = await suggest(`SELECT count() FROM otel.otel_logs WHERE LogAttributes['${typed}`);
+      expect(suggestions.map((s) => [s.label, s.filterText])).toEqual([["it's", "it\\'s"]]);
+    }
   });
 
   it('keeps the usual suggestions for a column that is not a Map', async () => {

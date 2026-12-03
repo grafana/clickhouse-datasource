@@ -183,7 +183,7 @@ export async function getSuggestions(
   }
 
   const mapKeys = await getMapKeySuggestions(text, cursorPosition, selectNode, schema, range);
-  if (mapKeys) {
+  if (mapKeys?.length) {
     return mapKeys;
   }
   if (onlyMapKeys) {
@@ -607,6 +607,8 @@ interface MapSubscript {
   column: string;
   // The key typed so far, unescaped.
   prefix: string;
+  // The key typed so far, as typed.
+  typed: string;
   // Offset of the first character of the key, right after the opening quote.
   keyBegin: number;
 }
@@ -627,8 +629,7 @@ function mapSubscriptAt(text: string, cursorPosition: number): MapSubscript | un
   }
 
   const [column, bracket, key] = tokens.slice(-3);
-  const isColumn =
-    column?.type === TokenType.QuotedIdentifier || (column?.type === TokenType.BareWord && !column.isKeyword());
+  const isColumn = column?.type === TokenType.QuotedIdentifier || column?.type === TokenType.BareWord;
   if (
     key?.type !== TokenType.ErrorSingleQuoteIsNotClosed ||
     bracket?.type !== TokenType.OpeningSquareBracket ||
@@ -642,7 +643,7 @@ function mapSubscriptAt(text: string, cursorPosition: number): MapSubscript | un
   if (name === undefined || typed.includes('\n')) {
     return undefined;
   }
-  return { column: name, prefix: unescapeStringContent(typed), keyBegin: key.begin + 1 };
+  return { column: name, prefix: unescapeStringContent(typed), typed, keyBegin: key.begin + 1 };
 }
 
 /**
@@ -661,31 +662,53 @@ async function getMapKeySuggestions(
     return undefined;
   }
 
-  const { database, table } = getCursorInSelectQueryNode(root, cursorPosition);
-  if (!table) {
-    return undefined;
+  const { database, table, cte } = getCursorInSelectQueryNode(root, cursorPosition);
+  // A CTE has no columns to look up, as the column suggestions find; the tables it reads with `*`
+  // pass theirs through.
+  const sources = cte
+    ? cteColumns(text, cte.body, cte.scope, new Set(cte.resolving)).tables
+    : table
+      ? [{ database: database && (unquoteIdentifier(database) ?? database), table: unquoteIdentifier(table) ?? table }]
+      : [];
+  for (const source of sources) {
+    const db = source.database || schema.defaultDatabase || 'default';
+    const columns = await schema.columns(db, source.table);
+    const mapColumn = columns.find((c) => c.name === subscript.column && c.type.startsWith('Map('));
+    if (mapColumn) {
+      return mapKeyItems(
+        await schema.mapKeys(db, source.table, mapColumn.name),
+        mapColumn,
+        subscript,
+        range,
+        cursorPosition
+      );
+    }
   }
-  const tableName = unquoteIdentifier(table) ?? table;
-  const db = (database && (unquoteIdentifier(database) ?? database)) || schema.defaultDatabase || 'default';
-  const columns = await schema.columns(db, tableName);
-  const mapColumn = columns.find((c) => c.name === subscript.column && c.type.startsWith('Map('));
-  if (!mapColumn) {
-    return undefined;
-  }
+  return undefined;
+}
 
-  const keys = await schema.mapKeys(db, tableName, mapColumn.name);
+function mapKeyItems(
+  keys: string[],
+  mapColumn: TableColumn,
+  subscript: MapSubscript,
+  range: Range,
+  cursorPosition: number
+): monacoTypes.languages.CompletionItem[] {
   // Monaco replaces only the word at the cursor, and `.` ends a word, but keys such as
   // `service.name` contain dots, so each item replaces everything typed after the quote.
   const keyRange: Range = { ...range, startColumn: range.endColumn - (cursorPosition - subscript.keyBegin) };
-  const typed = subscript.prefix.toLowerCase();
+  // A key such as it's is typed escaped, it\'s, and may still be half typed, as it\.
+  const prefix = subscript.prefix.toLowerCase();
+  const typed = subscript.typed.toLowerCase();
   return keys
-    .filter((key) => key.toLowerCase().startsWith(typed))
+    .filter((key) => key.toLowerCase().startsWith(prefix) || escapeStringContent(key).toLowerCase().startsWith(typed))
     .map((key) => ({
       label: key,
       kind: monaco.languages.CompletionItemKind.Field,
       detail: `Key of ${mapColumn.name}`,
       documentation: `Key of ${mapColumn.name} (${mapColumn.type})`,
-      filterText: key,
+      // The key is typed escaped, so it is matched escaped.
+      filterText: escapeStringContent(key),
       insertText: escapeStringContent(key),
       range: keyRange,
     }));
