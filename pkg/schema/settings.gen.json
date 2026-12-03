@@ -432,7 +432,7 @@
             "type": "string"
           },
           "validateSql": {
-            "description": "Validate SQL in the editor.",
+            "description": "When enabled, the SQL editor marks syntax errors and unknown columns, functions and tables while you edit a query, before it runs. After a pause in typing, the editor asks ClickHouse to explain the query (EXPLAIN QUERY TREE, or EXPLAIN AST for a query with a scalar subquery), which reads no data. Dashboards run their queries as before.",
             "type": "boolean",
             "default": false
           },
