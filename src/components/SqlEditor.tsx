@@ -16,6 +16,7 @@ import { useSchemaSuggestionsProvider } from 'hooks/useSchemaSuggestionsProvider
 import { QueryToolbox } from './QueryToolbox';
 import { MinIntervalEditor } from './MinIntervalEditor';
 import { getRunErrorMarkers } from './sqlErrorMarker';
+import { AskSqlInput } from './AskSqlInput';
 
 type SqlEditorProps = QueryEditorProps<Datasource, CHQuery, CHConfig>;
 
@@ -56,7 +57,7 @@ function setupAutoSize(editor: monacoTypes.editor.IStandaloneCodeEditor) {
 }
 
 export const SqlEditor = (props: SqlEditorProps) => {
-  const { query, onChange, onRunQuery, datasource } = props;
+  const { query, onChange, onRunQuery, datasource, range } = props;
   const editorRef = useRef<monacoTypes.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof monacoTypes | null>(null);
   const disposeRegistrationRef = useRef<(() => void) | null>(null);
@@ -168,6 +169,12 @@ export const SqlEditor = (props: SqlEditorProps) => {
           }}
         />
       </InlineFieldRow>
+      <AskSqlInput
+        datasource={datasource}
+        currentSql={query.rawSql}
+        range={range}
+        onSql={(sql) => saveChanges({ rawSql: sql })}
+      />
       <div className={styles.Common.wrapper}>
         <CodeEditor
           aria-label="SQL Editor"
