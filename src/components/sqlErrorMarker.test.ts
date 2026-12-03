@@ -68,6 +68,12 @@ describe('parseQueryErrorPosition', () => {
     expect(error).toMatchObject({ position: 10, token: '#', kind: 'Unrecognized token', expected: [] });
   });
 
+  it('reads a token that holds a bracket', () => {
+    // ClickHouse 26.11, for a missing comma before the string '(\d+)'.
+    const message = "Syntax error: failed at position 61 ('(\\d+)') (line 2, col 41): '(\\d+)'). ";
+    expect(parseQueryErrorPosition(message)).toMatchObject({ position: 61, line: 2, column: 41, token: "'(\\d+)'" });
+  });
+
   it('returns undefined for an error without a position', () => {
     expect(parseQueryErrorPosition(unknownIdentifier)).toBeUndefined();
   });
@@ -131,6 +137,70 @@ describe('getQueryErrorMarker', () => {
       endColumn: 36,
       message:
         'Syntax error at the end of the query. Expected one of: expression with optional alias, element of expression with optional alias, lambda expression',
+    });
+  });
+
+  it('marks the last token when a comment follows it', () => {
+    const sql = 'SELECT a\nFROM t\nWHERE\n-- TODO: filter';
+    const message = 'Syntax error: failed at position 38 (end of query) (line 4, col 16): . ';
+    expect(getQueryErrorMarker(message, sql)).toMatchObject({
+      startLineNumber: 3,
+      startColumn: 1,
+      endLineNumber: 3,
+      endColumn: 6,
+    });
+  });
+
+  it('marks a token that holds a bracket', () => {
+    const sql = "SELECT count() AS n\nFROM system.one WHERE dummy IN ('ERROR' '(\\d+)')";
+    const message = "Syntax error: failed at position 61 ('(\\d+)') (line 2, col 41): '(\\d+)'). ";
+    expect(getQueryErrorMarker(message, sql)).toMatchObject({ startLineNumber: 2, startColumn: 41, endColumn: 48 });
+  });
+
+  // Each é is two bytes in UTF-8, so the byte that ClickHouse reports is ten characters further on.
+  // cspell:ignore éééééééééé
+  it('counts the position of a single-line query in bytes', () => {
+    const sql = "SELECT 'éééééééééé', f(a) g(b), h(c) FROM t";
+    const message = 'Syntax error: failed at position 38 ((): (b), h(c) FROM t. ';
+    const bracket = sql.indexOf('g(b)') + 1;
+    expect(getQueryErrorMarker(message, sql)).toMatchObject({ startColumn: bracket + 1, endColumn: bracket + 2 });
+  });
+
+  it('counts the column of a multi-line query in bytes', () => {
+    const sql = "SELECT 1,\n  'éééééééééé', f(a) g(b), h(c)\nFROM t";
+    const message = 'Syntax error: failed at position 43 (() (line 2, col 33): (b), h(c)\nFROM t. ';
+    const bracket = sql.split('\n')[1].indexOf('g(b)') + 1;
+    expect(getQueryErrorMarker(message, sql)).toMatchObject({
+      startLineNumber: 2,
+      startColumn: bracket + 1,
+      endColumn: bracket + 2,
+    });
+  });
+
+  // ClickHouse 23.8 prints the token in quotes.
+  it.each([
+    [
+      'a word',
+      "failed at position 61 ('concat') (line 2, col 3): concat(ServiceName, ' ', SeverityText) AS s",
+      multiLineSql,
+      2,
+      3,
+      9,
+    ],
+    [
+      'a string',
+      "failed at position 61 (''(\\d+)'') (line 2, col 41): '(\\d+)')",
+      "SELECT count() AS n\nFROM system.one WHERE dummy IN ('ERROR' '(\\d+)')",
+      2,
+      41,
+      48,
+    ],
+    ['a closing bracket', "failed at position 15 (')'): ) FROM t", 'SELECT count()) FROM t', 1, 15, 16],
+  ])('marks %s that an older server prints in quotes', (_label, position, sql, line, start, end) => {
+    expect(getQueryErrorMarker(`Syntax error: ${position}. `, sql)).toMatchObject({
+      startLineNumber: line,
+      startColumn: start,
+      endColumn: end,
     });
   });
 
@@ -215,6 +285,14 @@ describe('getRunErrorMarkers', () => {
     expect(
       getRunErrorMarkers(panelData([{ refId: 'A', data: { message: nativeMissingComma } }]), 'A', multiLineSql)
     ).toHaveLength(1);
+  });
+
+  it('returns no markers while a new run loads, which still carries the last errors', () => {
+    const loading = {
+      ...panelData([{ refId: 'A', message: nativeMissingComma }], multiLineSql),
+      state: LoadingState.Loading,
+    };
+    expect(getRunErrorMarkers(loading, 'A', multiLineSql)).toEqual([]);
   });
 
   it('returns no markers without data', () => {
@@ -308,6 +386,25 @@ describe('getUnknownNameMarkers', () => {
         message: 'Unknown table "otel.otel_logz". Did you mean "otel.otel_logs"?',
       },
     ]);
+  });
+
+  it('marks a table that an older server names with its database', () => {
+    // ClickHouse 23.8 adds the database: `Table default.otel_logz does not exist`.
+    const message = 'error querying the database: code: 60, message: Table default.otel_logz does not exist';
+    expect(getUnknownNameMarkers(message, 'SELECT * FROM otel_logz')).toEqual([
+      {
+        startLineNumber: 1,
+        startColumn: 15,
+        endLineNumber: 1,
+        endColumn: 24,
+        message: 'Unknown table "default.otel_logz".',
+      },
+    ]);
+  });
+
+  it('does not shorten the name of a column that is not in the text', () => {
+    const message = 'code: 47, message: Unknown expression identifier `Body.level` in scope SELECT level FROM t';
+    expect(getUnknownNameMarkers(message, 'SELECT level FROM t')).toEqual([]);
   });
 
   it('marks a function', () => {

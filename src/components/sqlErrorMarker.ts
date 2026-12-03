@@ -1,4 +1,4 @@
-import { DataQueryError, PanelData } from '@grafana/data';
+import { DataQueryError, LoadingState, PanelData } from '@grafana/data';
 import { Lexer } from 'ch-parser/lexer';
 import { unquoteIdentifier } from 'ch-parser/spans';
 import { Token, TokenType } from 'ch-parser/types';
@@ -60,7 +60,9 @@ export function parseQueryErrorPosition(message: string): QueryErrorPosition | u
       token = ')';
       rest = rest.substring(2);
     } else {
-      const close = rest.indexOf(')');
+      // The token can hold a bracket itself, as the string '(\d+)' does, so it ends at the bracket
+      // before the line and column, or before the colon.
+      const close = /\)(?= \(line \d+, col \d+\)|:)/.exec(rest)?.index ?? -1;
       token = close >= 0 ? rest.substring(0, close) : '';
       rest = close >= 0 ? rest.substring(close + 1) : rest;
     }
@@ -133,9 +135,8 @@ export function getQueryErrorMarker(message: string, sql: string): QueryErrorMar
   }
 
   const lines = sql.split('\n');
-  const text = describe(error);
   if (error.token === endOfQuery) {
-    return markLastWord(lines, text);
+    return markLastToken(sql, describe(error));
   }
 
   const lineNumber = error.line ?? 1;
@@ -145,15 +146,31 @@ export function getQueryErrorMarker(message: string, sql: string): QueryErrorMar
     return undefined;
   }
 
-  const index = (error.column ?? error.position) - 1;
-  const [start, end] = findOnLine(lineText, index, error.token);
+  // ClickHouse counts the position and the column in UTF-8 bytes, and the line text in UTF-16 units.
+  const byteIndex = (error.column ?? error.position) - 1;
+  const index = new TextDecoder().decode(new TextEncoder().encode(lineText).slice(0, byteIndex)).length;
+  const token = tokenOnLine(lineText, index, error.token);
+  const [start, end] = findOnLine(lineText, index, token);
   return {
     startLineNumber: lineNumber,
     startColumn: start + 1,
     endLineNumber: lineNumber,
     endColumn: end + 1,
-    message: text,
+    message: describe({ ...error, token }),
   };
+}
+
+// Older servers print the token in quotes, as in ('concat') for concat, so a token that isn't on the
+// line as printed is also looked for without them. The reported index decides when both are there.
+function tokenOnLine(lineText: string, index: number, token: string): string {
+  const unquoted = /^'(.+)'$/s.exec(token)?.[1];
+  if (unquoted === undefined || lineText.startsWith(token, index)) {
+    return token;
+  }
+  if (lineText.startsWith(unquoted, index)) {
+    return unquoted;
+  }
+  return lineText.includes(token) || !lineText.includes(unquoted) ? token : unquoted;
 }
 
 /**
@@ -183,21 +200,27 @@ function findOnLine(lineText: string, index: number, token: string): [number, nu
   return firstNonSpace < 0 ? [0, Math.max(lineText.length, 1)] : [firstNonSpace, lineText.length];
 }
 
-function markLastWord(lines: string[], message: string): QueryErrorMarker | undefined {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const match = /(\S+)\s*$/.exec(lines[i]);
-    if (match) {
-      const start = match.index + 1;
-      return {
-        startLineNumber: i + 1,
-        startColumn: start,
-        endLineNumber: i + 1,
-        endColumn: start + match[1].length,
-        message,
-      };
+// The last token of the query, skipping comments, which ClickHouse reads past.
+function markLastToken(sql: string, message: string): QueryErrorMarker | undefined {
+  let last: Token | undefined;
+  const lexer = new Lexer(sql);
+  for (let token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken()) {
+    if (token.isSignificant()) {
+      last = token;
     }
   }
-  return undefined;
+  if (!last) {
+    return undefined;
+  }
+  const start = offsetToLineCol(sql, last.begin);
+  const stop = offsetToLineCol(sql, last.end);
+  return {
+    startLineNumber: start.line,
+    startColumn: start.col,
+    endLineNumber: stop.line,
+    endColumn: stop.col,
+    message,
+  };
 }
 
 type UnknownNameKind = 'column' | 'column or function' | 'function' | 'table' | 'database';
@@ -297,6 +320,16 @@ function findIdentifier(sql: string, name: string): Array<[number, number]> {
   return found;
 }
 
+// Older servers name a table with its database, as in `Table default.otel_logz does not exist`, while
+// the query can name it alone.
+function findName(sql: string, name: string, kind: UnknownNameKind): Array<[number, number]> {
+  const found = findIdentifier(sql, name);
+  if (found.length > 0 || kind !== 'table' || !name.includes('.')) {
+    return found;
+  }
+  return findIdentifier(sql, name.substring(name.lastIndexOf('.') + 1));
+}
+
 /** Markers on every use of the names an unknown column, function, table or database error reports. */
 export function getUnknownNameMarkers(message: string, sql: string): QueryErrorMarker[] {
   const error = parseUnknownName(message);
@@ -305,7 +338,7 @@ export function getUnknownNameMarkers(message: string, sql: string): QueryErrorM
   }
 
   return error.names.flatMap((name) =>
-    findIdentifier(sql, name).map(([begin, end]) => {
+    findName(sql, name, error.kind).map(([begin, end]) => {
       const start = offsetToLineCol(sql, begin);
       const stop = offsetToLineCol(sql, end);
       return {
@@ -328,7 +361,8 @@ function errorMessages(error: DataQueryError): string[] {
  * differs from the editor text, since their positions belong to the earlier text.
  */
 export function getRunErrorMarkers(data: PanelData | undefined, refId: string, sql: string): QueryErrorMarker[] {
-  if (!data) {
+  // While a run loads, Grafana keeps the last run's errors next to the new request.
+  if (!data || data.state === LoadingState.Loading) {
     return [];
   }
 
