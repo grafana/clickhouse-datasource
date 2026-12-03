@@ -311,7 +311,7 @@ When the toggle is on, the following headers are forwarded on each ClickHouse co
 
 ### Connection pool implications
 
-With header forwarding enabled, the plugin opens a separate connection pool for each distinct set of forwarded header values. Each user, dashboard, and panel produces a different set, so the number of pools grows with the users and dashboards that query the data source. The plugin closes a pool when no query has used it for five minutes. Each open pool can keep up to **Max Idle Connections** idle connections. Size `max_connections` on your ClickHouse server for the pools that are active in a five-minute window.
+With header forwarding enabled, all queries share one connection pool, and the plugin sends the forwarded headers of each query on that query's own HTTP requests. With Forward OAuth Identity, each Grafana user gets a separate connection pool, and the plugin closes a user's pool when no query has used it for five minutes. Each open pool can keep up to **Max Idle Connections** idle connections. Size `max_connections` on your ClickHouse server for the users that query the data source in a five-minute window.
 
 ### Custom headers
 
@@ -339,7 +339,7 @@ To enable it, turn on **Forward OAuth Identity** in the **Database credentials**
   {{< admonition type="warning" >}}
   Enabling **Allow service account fallback** lets alert rules and other backend queries fall back to the configured username and password. Those queries then authenticate as the shared service account and are **not** subject to the per-user [row policies](https://clickhouse.com/docs/en/operations/access-rights/#row-policies), quotas, or query-log attribution that OAuth pass-through enforces for interactive queries. As a result, an alert may read rows a given dashboard user could not see interactively. Scope the configured service account to the least privilege your alert queries require. The plugin emits a backend warning log each time this fallback is exercised.
   {{< /admonition >}}
-- **Connections are keyed per user.** Enabling JWT authentication automatically turns on header forwarding, so each Grafana user opens a separate ClickHouse connection. See [Connection pool implications](#connection-pool-implications) for sizing guidance.
+- **Connections are keyed per user.** Enabling JWT authentication automatically turns on header forwarding, and each Grafana user gets a separate connection pool. See [Connection pool implications](#connection-pool-implications) for sizing guidance.
 
 ## Verify the connection
 
