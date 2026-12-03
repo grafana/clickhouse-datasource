@@ -79,7 +79,7 @@
     "updated": "%TODAY%"
   },
   "dependencies": {
-    "grafanaDependency": ">=12.1.0-0",
+    "grafanaDependency": ">=12.1.7-0 <12.2 || >=12.2.5-0",
     "plugins": []
   }
 }
