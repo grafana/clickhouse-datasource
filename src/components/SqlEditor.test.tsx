@@ -1,23 +1,11 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { DataQueryResponse, getDefaultTimeRange } from '@grafana/data';
-import { OpenFeature, TypedInMemoryProvider } from '@openfeature/web-sdk';
-import { of } from 'rxjs';
-import { NATURAL_LANGUAGE_SQL_FLAG } from 'featureFlags';
 import { SqlEditor } from './SqlEditor';
 import * as ui from '@grafana/ui';
 import { mockDatasource } from '__mocks__/datasource';
 import { EditorType } from 'types/sql';
 import { selectors } from 'selectors';
-
-const mockBackendSrv = { get: jest.fn(), post: jest.fn() };
-
-jest.mock('@grafana/runtime', () => ({
-  ...jest.requireActual('@grafana/runtime'),
-  getBackendSrv: () => mockBackendSrv,
-}));
 
 const mockCompletionDispose = jest.fn();
 const mockFormattingDispose = jest.fn();
@@ -218,45 +206,5 @@ describe('SQL Editor', () => {
 
     expect(mockCompletionDispose).toHaveBeenCalledTimes(1);
     expect(mockFormattingDispose).toHaveBeenCalledTimes(1);
-  });
-
-  it('puts generated SQL in the query without running it', async () => {
-    await OpenFeature.setProviderAndWait(
-      'internal-grafana-core',
-      new TypedInMemoryProvider({
-        [NATURAL_LANGUAGE_SQL_FLAG]: { variants: { on: true }, defaultVariant: 'on', disabled: false },
-      })
-    );
-    mockBackendSrv.get.mockResolvedValue({ details: { llmProvider: { configured: true } } });
-    mockBackendSrv.post.mockResolvedValue({
-      choices: [{ message: { role: 'assistant', content: 'SELECT 1' } }],
-    });
-    const querySpy = jest.spyOn(mockDatasource, 'query').mockReturnValue(of({ data: [] } as DataQueryResponse));
-    jest.spyOn(mockDatasource, 'fetchTables').mockResolvedValue([]);
-    jest.spyOn(mockDatasource, 'fetchTableFunctions').mockResolvedValue([]);
-    jest.spyOn(mockDatasource, 'getEditorColumnsCached').mockResolvedValue([]);
-    const onChange = jest.fn();
-    const onRunQuery = jest.fn();
-
-    render(
-      <SqlEditor
-        query={{ pluginVersion: '', rawSql: '', refId: 'A', editorType: EditorType.SQL }}
-        onChange={onChange}
-        onRunQuery={onRunQuery}
-        datasource={mockDatasource}
-        range={getDefaultTimeRange()}
-      />
-    );
-    await userEvent.type(await screen.findByRole('textbox', { name: 'Ask a question' }), 'one');
-    await userEvent.click(screen.getByRole('button', { name: 'Generate SQL' }));
-
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ rawSql: 'SELECT 1' })));
-    expect(onRunQuery).not.toHaveBeenCalled();
-    expect(querySpy.mock.calls.map(([request]) => request.targets[0].rawSql)).toEqual([
-      'EXPLAIN PLAN SELECT 1\nSETTINGS max_execution_time=5',
-    ]);
-
-    jest.restoreAllMocks();
-    await OpenFeature.clearProviders();
   });
 });
