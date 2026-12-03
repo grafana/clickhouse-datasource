@@ -13,7 +13,7 @@
       "groupSlug": null
     },
     {
-      "description": "@grafana/* 13.2+ peers on react >=19 and we ship React 18 for Grafana 11.6+. Raise grafanaDependency first, then lift this cap",
+      "description": "@grafana/* 13.2+ peers on react >=19 and we ship React 18 for Grafana 12.1+. Raise grafanaDependency first, then lift this cap",
       "matchDatasources": ["npm"],
       "matchPackageNames": ["@grafana/data", "@grafana/runtime", "@grafana/schema", "@grafana/ui"],
       "allowedVersions": "<13.2.0"
