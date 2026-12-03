@@ -5243,7 +5243,7 @@ describe('ClickHouseDatasource', () => {
       });
     });
 
-    it('points to the logs or traces settings when the configured table does not exist', async () => {
+    it('points to the signal settings when a configured table does not exist', async () => {
       const ds = cloneDeep(mockDatasource);
       jest.spyOn(ds, 'callHealthCheck').mockResolvedValue({
         status: HealthStatus.Error,
@@ -5254,7 +5254,7 @@ describe('ClickHouseDatasource', () => {
       await expect(ds.testDatasource()).rejects.toMatchObject({
         status: 'error',
         message:
-          'Table error [Table otel.otel_logz does not exist. Maybe you meant otel.otel_logs?]: Check the database and table names in the logs or traces settings of this data source.',
+          'Table error [Table otel.otel_logz does not exist. Maybe you meant otel.otel_logs?]: Check the database and table names in the logs, traces or metrics settings of this data source.',
       });
     });
   });

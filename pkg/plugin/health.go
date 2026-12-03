@@ -17,33 +17,75 @@ const (
 	exceptionCodeUnknownDatabase int32 = 81 // UNKNOWN_DATABASE
 )
 
-// checkSingleSourceTable runs in the health check after the connection check. A Single source
-// data source reads one table, so a database or table that doesn't exist fails every query while
-// the connection check passes. Only those two errors fail the health check: with Forward OAuth
-// Identity the configured user may only be used for health checks and have no access to the
-// table, so other errors, such as missing privileges, are left to the queries.
-func checkSingleSourceTable(ctx context.Context, db *sql.DB, source *SourceTable) *backend.CheckHealthResult {
+// checkSingleSource runs in the health check after the connection check. A Single source data
+// source reads fixed tables, so a database or table that doesn't exist fails its queries while
+// the connection check passes. The check fails when the database or a required table doesn't
+// exist. Metric tables with the exporter default names aren't required, since the metrics editor
+// skips the ones that don't exist, but one of them has to exist. Only these errors fail the
+// health check: with Forward OAuth Identity the configured user may only be used for health
+// checks and have no access to the tables, so other errors, such as missing privileges, are left
+// to the queries.
+func checkSingleSource(ctx context.Context, db *sql.DB, source *SingleSource) *backend.CheckHealthResult {
 	if db == nil || source == nil {
 		return nil
 	}
 
-	err := describeTable(ctx, db, source)
-	if err == nil {
+	required := false
+	for _, table := range source.Tables {
+		if !table.Required {
+			continue
+		}
+		required = true
+		if code, message := lookUpTable(ctx, db, source.Database, table.Name); code != 0 {
+			return tableError(message)
+		}
+	}
+	if required {
 		return nil
+	}
+
+	// No table is required, but one of them has to exist.
+	first := ""
+	for _, table := range source.Tables {
+		code, message := lookUpTable(ctx, db, source.Database, table.Name)
+		switch code {
+		case 0:
+			return nil
+		case exceptionCodeUnknownDatabase:
+			return tableError(message)
+		}
+		if first == "" {
+			first = message
+		}
+	}
+	return tableError(fmt.Sprintf("None of the tables of this data source exist in database %s. %s", source.Database, first))
+}
+
+// lookUpTable returns the exception code and message when the table or its database doesn't
+// exist, and 0 when the table exists or the lookup fails for another reason, which the queries
+// report.
+func lookUpTable(ctx context.Context, db *sql.DB, database, table string) (int32, string) {
+	err := describeTable(ctx, db, database, table)
+	if err == nil {
+		return 0, ""
 	}
 	code, message := clickHouseException(err)
 	if code != exceptionCodeUnknownTable && code != exceptionCodeUnknownDatabase {
-		backend.Logger.Debug("could not check the table of the data source", "table", source.Database+"."+source.Table, "error", err)
-		return nil
+		backend.Logger.Debug("could not check a table of the data source", "table", database+"."+table, "error", err)
+		return 0, ""
 	}
+	return code, message
+}
+
+func tableError(message string) *backend.CheckHealthResult {
 	return &backend.CheckHealthResult{
 		Status:  backend.HealthStatusError,
 		Message: fmt.Sprintf("[%s] %s", ConnectionErrorCategoryTable, message),
 	}
 }
 
-func describeTable(ctx context.Context, db *sql.DB, source *SourceTable) error {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf("DESCRIBE TABLE %s.%s", quoteIdentifier(source.Database), quoteIdentifier(source.Table)))
+func describeTable(ctx context.Context, db *sql.DB, database, table string) error {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("DESCRIBE TABLE %s.%s", quoteIdentifier(database), quoteIdentifier(table)))
 	if err != nil {
 		return err
 	}
