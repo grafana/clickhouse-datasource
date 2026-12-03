@@ -781,11 +781,18 @@ describe('Suggestions for qualified names, JOINs and set operations', () => {
   it.each([
     ['with aliases', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (|'],
     ['without aliases', 'SELECT * FROM otel.otel_logs JOIN otel.otel_traces USING (|'],
+    ['after the first name', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (Timestamp, |'],
   ])('offers bare names in USING %s', async (_label, sql) => {
     const offered = await labels(sql);
     expect(offered).toEqual(expect.arrayContaining(['TraceId', 'SpanName']));
     expect(offered).not.toContain('l.TraceId');
     expect(offered).not.toContain('otel_logs.TraceId');
+  });
+
+  it('reads PASTE JOIN as a join, not as the alias of the table before it', async () => {
+    const offered = await labels('SELECT | FROM otel.otel_logs PASTE JOIN otel.otel_traces');
+    expect(offered).toEqual(expect.arrayContaining(['otel_logs.TraceId', 'otel_traces.TraceId', 'SpanName']));
+    expect(offered.filter((label) => String(label).startsWith('PASTE.'))).toEqual([]);
   });
 
   it('offers the columns of a joined CTE', async () => {

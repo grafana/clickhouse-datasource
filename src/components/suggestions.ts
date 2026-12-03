@@ -52,6 +52,8 @@ interface ArrayJoinAlias {
 
 interface CursorData {
   clause: ClauseType;
+  // The last clause keyword the cursor is past, ignoring names: USING in `USING (id, |`.
+  keywordClause?: ClauseType;
   identifiers: string[];
   database?: string;
   table?: string;
@@ -162,6 +164,9 @@ function getCursorInSelectQueryNode(
           break;
         } else if (cursorPosition > node.token.end && node.clause !== ClauseType.None) {
           cursorData.clause = node.clause;
+          if (node.clause !== ClauseType.Identifier) {
+            cursorData.keywordClause = node.clause;
+          }
         }
     }
   }
@@ -367,7 +372,7 @@ async function getSuggestionsFromCursorData(
       const sqlFunctions = await fetchFunctionSuggestions(schema, range);
       results.push(...sqlFunctions);
 
-      const inUsing = data.clause === ClauseType.Using;
+      const inUsing = data.keywordClause === ClauseType.Using;
       results.push(...(await fetchSourceFieldSuggestions(schema, range, text, data.sources, data.prefix, inUsing)));
 
       break;

@@ -212,8 +212,14 @@ describe('parseSelect', () => {
     ['a keyword', 'SELECT * FROM otel_logs FINAL WHERE 1'],
     ['a clause', 'SELECT * FROM otel_logs WHERE 1'],
     ['a set operator', 'SELECT a FROM t1 EXCEPT SELECT a FROM t2'],
+    ['PASTE JOIN', 'SELECT * FROM a PASTE JOIN b'],
+    ['QUALIFY', 'SELECT a FROM t QUALIFY row_number() OVER (ORDER BY a) = 1'],
   ])('records no alias before %s', (_label, sql) => {
     expect(parseSelect(sql)?.from?.alias).toBeUndefined();
+  });
+
+  it('records PASTE as the alias when AS comes before it', () => {
+    expect(parseSelect('SELECT * FROM t AS paste')?.from?.alias).toBe('paste');
   });
 
   it('marks the JOIN of an ARRAY JOIN', () => {

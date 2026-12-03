@@ -228,12 +228,17 @@ function readNameSegment(parser: QueryNodeParser, allowReserved: boolean): strin
 
 // The alias after a FROM or JOIN table (`otel_logs AS l` or `otel_logs l`), read
 // without consuming it. A set operator right after the table
-// (`FROM t EXCEPT SELECT ...`) is not an alias.
+// (`FROM t EXCEPT SELECT ...`) is not an alias, and neither are PASTE (`PASTE JOIN`)
+// and QUALIFY, which the lexer doesn't treat as keywords.
 function peekTableAlias(parser: QueryNodeParser): string | undefined {
   let alias = parser.peekAt(0);
   if (alias?.matchKeyword('AS')) {
     alias = parser.peekAt(1);
-  } else if (isSetOperator(alias, parser.peekAt(1), parser.peekAt(2))) {
+  } else if (
+    isSetOperator(alias, parser.peekAt(1), parser.peekAt(2)) ||
+    alias?.matchKeyword('PASTE') ||
+    alias?.matchKeyword('QUALIFY')
+  ) {
     return undefined;
   }
   if (alias?.type === TokenType.QuotedIdentifier || (alias?.type === TokenType.BareWord && !alias.isKeyword())) {
