@@ -216,6 +216,14 @@ describe('SQL Editor', () => {
       ]);
     });
 
+    it('checks the text when the data source leaves Validate SQL unset', async () => {
+      delete mockDatasource.settings.jsonData.validateSql;
+      mockQueryCheck.check.mockResolvedValue({ kind: 'ok' });
+      renderEditor('SELECT 1');
+      await editText();
+      expect(mockQueryCheck.check).toHaveBeenCalled();
+    });
+
     it('asks nothing when Validate SQL is turned off', async () => {
       mockDatasource.settings.jsonData.validateSql = false;
       try {

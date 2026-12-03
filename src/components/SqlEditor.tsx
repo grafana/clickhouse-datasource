@@ -88,8 +88,8 @@ export const SqlEditor = (props: SqlEditorProps) => {
   useEffect(() => {
     rangeRef.current = props.range;
   }, [props.range]);
-  // Only when the data source turns "Validate SQL" on.
-  const validationEnabled = Boolean(datasource.settings.jsonData.validateSql);
+  // On unless the data source turns "Validate SQL" off.
+  const validationEnabled = datasource.settings.jsonData.validateSql !== false;
   const sqlQuery = query as CHSqlQuery;
   const queryType = sqlQuery.queryType || QueryType.Table;
 
