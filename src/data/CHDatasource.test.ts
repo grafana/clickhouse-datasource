@@ -1532,6 +1532,17 @@ describe('ClickHouseDatasource', () => {
       );
     });
 
+    it('rejects when the probe fails, so the keys can be asked for again, and finds no keys in an empty result', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const spy = jest.spyOn(ds, 'query');
+
+      spy.mockImplementationOnce(() => of({ data: [], errors: [{ message: 'Table db.events does not exist' }] }));
+      await expect(ds.fetchUniqueMapKeys('labels', 'db', 'events')).rejects.toThrow('map keys lookup failed');
+
+      spy.mockImplementationOnce(() => of({ data: [toDataFrame({ fields: [{ name: 'keys', values: [] }] })] }));
+      await expect(ds.fetchUniqueMapKeys('labels', 'db', 'events')).resolves.toEqual([]);
+    });
+
     it('uses the mapKeys() function rather than the .keys sub-column so the old analyzer can resolve it', async () => {
       // ClickHouse's old analyzer (the default before 24.3, or with
       // allow_experimental_analyzer=0) cannot resolve `.keys` sub-columns on
