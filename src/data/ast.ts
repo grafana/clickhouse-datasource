@@ -1,7 +1,6 @@
 import { parse, Statement, SelectFromStatement, astMapper, ExprRef } from 'pgsql-ast-parser';
-import { Lexer } from 'ch-parser/lexer';
-import { FromQueryNode, parseSelect, QueryNodeType, SelectQueryNode } from 'ch-parser/parser';
-import { unquoteIdentifier as unquoteName } from 'ch-parser/spans';
+import { FromQueryNode, parseSelect, SelectQueryNode } from 'ch-parser/parser';
+import { aliasedSelectItems, fromClauseTarget, FromTarget, unquoteIdentifier as unquoteName } from 'ch-parser/spans';
 import { Token, TokenType } from 'ch-parser/types';
 
 interface ReplacePart {
@@ -256,13 +255,22 @@ export interface SelectAlias {
    * subquery, `arrayJoin` or a macro is not, so a filter on the table cannot evaluate it.
    */
   rowValue: boolean;
+  /**
+   * The names the expression reads, each as a path such as `['Body', 'level']` for `Body.level`,
+   * without the FROM alias or the table as a qualifier.
+   */
+  names: string[][];
+  /** Whether the expression is a single name, as in `l.ServiceName AS ServiceName`. */
+  plainName: boolean;
+  /** Another alias of the SELECT that the expression reads, which a filter on the table can't see. */
+  readsAlias?: string;
 }
 
 /**
  * The aliases (`SeverityText AS level`) the outer SELECT of `sql` defines, keyed by alias, with
  * the table that SELECT reads. Undefined unless the outer SELECT reads a single table directly:
  * over a subquery or a CTE its aliases name the subquery's columns, and with a JOIN an alias may
- * name the joined table's columns.
+ * name the joined table's columns. The select list is read as SQL autocomplete reads it.
  */
 export function getSelectAliases(sql: string): { table: string; aliases: Map<string, SelectAlias> } | undefined {
   const root = parseSelect(sql);
@@ -274,37 +282,40 @@ export function getSelectAliases(sql: string): { table: string; aliases: Map<str
     return undefined;
   }
   const table = qualifiedTableName(from);
-  const joins = root.children?.some((child) => child.type === QueryNodeType.From && child.token.matchKeyword('JOIN'));
-  if (!table || joins) {
+  // Undefined for a JOIN, ARRAY JOIN, a comma join or a subquery.
+  const target = fromClauseTarget(sql, from.token.begin);
+  if (!table || !target) {
     return undefined;
   }
 
-  const tokens: Token[] = [];
-  const lexer = new Lexer(sql);
-  for (let token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken()) {
-    if (token.isSignificant()) {
-      tokens.push(token);
+  const aliases = new Map<string, SelectAlias>();
+  aliasedSelectItems(sql, root.token.end, from.token.begin).forEach((item, index) => {
+    const expression = index === 0 ? dropSelectModifiers(item.expression) : item.expression;
+    if (expression.length === 0 || aliases.has(item.alias)) {
+      return;
+    }
+    const names = readNames(expression, target);
+    aliases.set(item.alias, {
+      expression: renderExpression(expression, target),
+      rowValue: isRowValue(expression),
+      names,
+      plainName: isPlainName(expression),
+    });
+  });
+
+  // ClickHouse lets an expression of the SELECT read another of its aliases, which the table doesn't
+  // have. An alias that reads its own name, as in `lower(level) AS level`, reads the column.
+  for (const [name, alias] of aliases) {
+    alias.readsAlias = alias.names
+      .map((path) => path[0])
+      .find((other) => {
+        const read = aliases.get(other);
+        return other !== name && read !== undefined && !(read.plainName && read.names[0]?.join('.') === other);
+      });
+    if (alias.readsAlias === undefined) {
+      delete alias.readsAlias;
     }
   }
-  const fromIndex = tokens.findIndex((token) => token.begin === from.token.begin);
-  const tableAlias = fromTableAlias(tokens, fromIndex);
-  const selectList = tokens.filter((token) => token.begin >= root.token.end && token.end <= from.token.begin);
-
-  const aliases = new Map<string, SelectAlias>();
-  splitAtTopLevelCommas(selectList).forEach((item, index) => {
-    const selectItem = index === 0 ? dropSelectModifiers(item) : item;
-    const asIndex = lastTopLevelAs(selectItem);
-    // `<expression> AS <alias>`, with nothing after the alias.
-    if (asIndex < 1 || asIndex !== selectItem.length - 2 || !isAliasName(selectItem[asIndex + 1])) {
-      return;
-    }
-    const name = unquoteName(selectItem[asIndex + 1].text);
-    if (name === undefined || aliases.has(name)) {
-      return;
-    }
-    const expression = selectItem.slice(0, asIndex);
-    aliases.set(name, { expression: renderExpression(expression, tableAlias), rowValue: isRowValue(expression) });
-  });
   return { table, aliases };
 }
 
@@ -319,47 +330,13 @@ const CLOSING_BRACKETS = new Set([
   TokenType.ClosingCurlyBrace,
 ]);
 
-function splitAtTopLevelCommas(tokens: Token[]): Token[][] {
-  const items: Token[][] = [[]];
-  let depth = 0;
-  for (const token of tokens) {
-    if (OPENING_BRACKETS.has(token.type)) {
-      depth++;
-    } else if (CLOSING_BRACKETS.has(token.type)) {
-      depth--;
-    } else if (token.type === TokenType.Comma && depth === 0) {
-      items.push([]);
-      continue;
-    }
-    items[items.length - 1].push(token);
-  }
-  return items;
-}
-
-// The index of the last AS outside brackets, or -1. An AS inside brackets belongs to the
-// expression, as in CAST(x AS String).
-function lastTopLevelAs(tokens: Token[]): number {
-  let depth = 0;
-  let index = -1;
-  tokens.forEach((token, i) => {
-    if (OPENING_BRACKETS.has(token.type)) {
-      depth++;
-    } else if (CLOSING_BRACKETS.has(token.type)) {
-      depth--;
-    } else if (depth === 0 && token.matchKeyword('AS')) {
-      index = i;
-    }
-  });
-  return index;
-}
-
-// The first select item without the DISTINCT [ON (...)], ALL or TOP n [WITH TIES] that can
-// precede it.
+// The first select item without the DISTINCT ON (...), ALL or TOP n [WITH TIES] that can precede
+// it. The select list reader already drops a plain DISTINCT.
 function dropSelectModifiers(tokens: Token[]): Token[] {
   let i = 0;
-  if (tokens[i]?.matchKeyword('DISTINCT') && tokens[i + 1]?.matchKeyword('ON')) {
-    i = closingBracketIndex(tokens, i + 2) + 1;
-  } else if (tokens[i]?.matchKeyword('DISTINCT') || tokens[i]?.matchKeyword('ALL')) {
+  if (tokens[i]?.matchKeyword('ON') && tokens[i + 1]?.type === TokenType.OpeningRoundBracket) {
+    i = closingBracketIndex(tokens, i + 1) + 1;
+  } else if (tokens[i]?.matchKeyword('ALL')) {
     i++;
   }
   if (tokens[i]?.matchKeyword('TOP') && tokens[i + 1]?.type === TokenType.Number) {
@@ -384,50 +361,146 @@ function closingBracketIndex(tokens: Token[], open: number): number {
   return tokens.length - 1;
 }
 
-function isAliasName(token: Token): boolean {
-  return token.type === TokenType.QuotedIdentifier || (token.type === TokenType.BareWord && !token.isKeyword());
+function isName(token: Token | undefined): boolean {
+  return token?.type === TokenType.QuotedIdentifier || token?.type === TokenType.BareWord;
 }
 
-// The alias the FROM gives its table: `FROM otel.otel_logs AS l` or `FROM otel_logs l`.
-function fromTableAlias(tokens: Token[], fromIndex: number): string | undefined {
-  if (fromIndex === -1) {
-    return undefined;
-  }
-  let i = fromIndex + 1;
-  while (tokens[i]?.type === TokenType.BareWord || tokens[i]?.type === TokenType.QuotedIdentifier) {
-    i++;
-    if (tokens[i]?.type !== TokenType.Dot) {
-      break;
-    }
-    i++;
-  }
-  if (tokens[i]?.matchKeyword('AS')) {
-    i++;
-  }
-  return tokens[i] && isAliasName(tokens[i]) ? unquoteName(tokens[i].text) : undefined;
-}
-
-// `tokens` as SQL text, with one space where the source had whitespace or a comment, and the
-// `<tableAlias>.` qualifier dropped.
-function renderExpression(tokens: Token[], tableAlias: string | undefined): string {
+// `tokens` as SQL text, with one space where the source had whitespace or a comment, and without
+// the qualifiers that name the table.
+function renderExpression(tokens: Token[], target: FromTarget): string {
   let text = '';
   let space = false;
   for (let i = 0; i < tokens.length; i++) {
     space ||= i > 0 && tokens[i].begin > tokens[i - 1].end;
-    const qualifier =
-      tableAlias !== undefined &&
-      isAliasName(tokens[i]) &&
-      unquoteName(tokens[i].text) === tableAlias &&
-      tokens[i + 1]?.type === TokenType.Dot &&
-      tokens[i - 1]?.type !== TokenType.Dot;
-    if (qualifier) {
-      i++;
+    const qualifier = qualifierLength(tokens, i, target);
+    if (qualifier > 0) {
+      i += qualifier - 1;
       continue;
     }
     text += (space && text !== '' ? ' ' : '') + tokens[i].text;
     space = false;
   }
   return text;
+}
+
+// How many tokens at tokens[i] qualify a name with the table: `l.`, `otel_logs.` or
+// `otel.otel_logs.`. A filter on the table reads its columns without them: it can't see the FROM
+// alias, and the old analyzer rejects the table's name there.
+function qualifierLength(tokens: Token[], i: number, target: FromTarget): number {
+  if (tokens[i - 1]?.type === TokenType.Dot) {
+    return 0;
+  }
+  const nameAt = (j: number) => (isName(tokens[j]) ? (unquoteName(tokens[j].text) ?? tokens[j].text) : undefined);
+  const dotAt = (j: number) => tokens[j]?.type === TokenType.Dot;
+  if (
+    target.database !== undefined &&
+    nameAt(i) === target.database &&
+    dotAt(i + 1) &&
+    nameAt(i + 2) === target.table &&
+    dotAt(i + 3) &&
+    isName(tokens[i + 4])
+  ) {
+    return 4;
+  }
+  const name = nameAt(i);
+  const qualifies = name !== undefined && (name === target.alias || name === target.table);
+  return qualifies && dotAt(i + 1) && isName(tokens[i + 2]) ? 2 : 0;
+}
+
+// Words that are not names in an expression: operators, literals and the units of INTERVAL.
+const NOT_NAMES = new Set(
+  'AND OR NOT IN IS NULL LIKE ILIKE BETWEEN CASE WHEN THEN ELSE END INTERVAL AS DISTINCT ALL EXISTS GLOBAL TRUE FALSE INF NAN'.split(
+    ' '
+  )
+);
+const INTERVAL_UNITS = new Set(
+  'NANOSECOND MICROSECOND MILLISECOND SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR'.split(' ')
+);
+
+/**
+ * The names `tokens` reads, each as a dotted path, without the qualifiers that name the table.
+ * Function names, lambda parameters and the types of CAST and `::` are not names.
+ */
+function readNames(tokens: Token[], target: FromTarget): string[][] {
+  const parameters = lambdaParameters(tokens);
+  const names: string[][] = [];
+  // For each open bracket, whether the type of a CAST(x AS <type>) has started in it.
+  const inType: boolean[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (OPENING_BRACKETS.has(token.type)) {
+      inType.push(inType[inType.length - 1] ?? false);
+      continue;
+    }
+    if (CLOSING_BRACKETS.has(token.type)) {
+      inType.pop();
+      continue;
+    }
+    if (token.matchKeyword('AS') && inType.length > 0) {
+      inType[inType.length - 1] = true;
+      continue;
+    }
+    if (token.type === TokenType.DoubleColon) {
+      // `x::String` or `x::Nullable(String)`.
+      i++;
+      if (tokens[i + 1]?.type === TokenType.OpeningRoundBracket) {
+        i = closingBracketIndex(tokens, i + 1);
+      }
+      continue;
+    }
+    const word = token.text.toUpperCase();
+    const skipped =
+      !isName(token) ||
+      inType[inType.length - 1] ||
+      tokens[i - 1]?.type === TokenType.Dot ||
+      (token.type === TokenType.BareWord && NOT_NAMES.has(word)) ||
+      (INTERVAL_UNITS.has(word) && tokens[i - 2]?.matchKeyword('INTERVAL'));
+    if (skipped) {
+      continue;
+    }
+    // `l.SeverityText`, with the FROM alias l, reads SeverityText.
+    i += qualifierLength(tokens, i, target);
+    const path = [unquoteName(tokens[i].text) ?? tokens[i].text];
+    while (tokens[i + 1]?.type === TokenType.Dot && isName(tokens[i + 2])) {
+      path.push(unquoteName(tokens[i + 2].text) ?? tokens[i + 2].text);
+      i += 2;
+    }
+    const called = tokens[i + 1]?.type === TokenType.OpeningRoundBracket;
+    if (!called && !parameters.has(path[0])) {
+      names.push(path);
+    }
+  }
+  return names;
+}
+
+// The parameters of the lambdas in `tokens`: `x` in `x -> x > 1`, and `x` and `y` in `(x, y) -> x + y`.
+function lambdaParameters(tokens: Token[]): Set<string> {
+  const parameters = new Set<string>();
+  tokens.forEach((token, i) => {
+    if (token.type !== TokenType.Arrow) {
+      return;
+    }
+    const before = tokens[i - 1];
+    if (isName(before)) {
+      parameters.add(unquoteName(before.text) ?? before.text);
+    } else if (before?.type === TokenType.ClosingRoundBracket) {
+      for (let j = i - 2; j >= 0 && tokens[j].type !== TokenType.OpeningRoundBracket; j--) {
+        if (isName(tokens[j])) {
+          parameters.add(unquoteName(tokens[j].text) ?? tokens[j].text);
+        }
+      }
+    }
+  });
+  return parameters;
+}
+
+// Whether `tokens` are a single name, possibly dotted, and nothing else.
+function isPlainName(tokens: Token[]): boolean {
+  return (
+    tokens.length % 2 === 1 &&
+    tokens.every((token, i) => (i % 2 === 0 ? isName(token) : token.type === TokenType.Dot)) &&
+    !tokens.some((token) => token.type === TokenType.BareWord && NOT_NAMES.has(token.text.toUpperCase()))
+  );
 }
 
 function isRowValue(tokens: Token[]): boolean {

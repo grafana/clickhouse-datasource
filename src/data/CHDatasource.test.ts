@@ -5381,6 +5381,29 @@ describe('ClickHouseDatasource', () => {
         });
       });
 
+      it('says when a filter tests an alias that hides a column of the same name', async () => {
+        const sql = 'SELECT substring(ServiceName, 1, 5) AS ServiceName, Body FROM otel.otel_logs';
+
+        const response = await lastValueFrom(
+          cloneDeep(mockDatasource).query({
+            ...panelRequest(sql),
+            filters: [{ key: 'ServiceName', operator: '=', value: 'front' }],
+          })
+        );
+
+        expect(sent).toEqual([
+          `${sql}\nsettings additional_table_filters={'otel.otel_logs' : ' (substring(ServiceName, 1, 5)) = \\'front\\' '}`,
+        ]);
+        expect(noticesByRefId(response)).toEqual({
+          Q0: [
+            {
+              severity: 'info',
+              text: 'Filter "ServiceName = front" tests the query\'s ServiceName, substring(ServiceName, 1, 5), rather than the column, so a value listed for the column can match nothing.',
+            },
+          ],
+        });
+      });
+
       it('reads a key from a query source as a column name, as the query does', async () => {
         jest
           .spyOn(templateSrvMock, 'replace')

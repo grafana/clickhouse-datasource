@@ -446,7 +446,9 @@ These errors relate to the ad hoc filter variable type, which injects filters in
 - A panel shows data that an ad hoc filter is meant to remove. An info icon in the panel header says that the filter isn't applied there.
 - A panel fails with an "Unknown expression or function identifier" error for the filter key, for example `level`. This often happens after **Filter for value** in a logs panel.
 
-**Cause:** The plugin adds ad hoc filters as a filter on the table each query reads. It leaves a filter out of a query whose table doesn't have the filter's column. A key that is an alias in the outer `SELECT`, such as `level` for `SeverityText AS level`, filters the aliased expression instead. An alias in a subquery, a CTE or a query with a `JOIN` isn't a column of the table, and neither is an alias of an aggregate. The plugin leaves those filters out too.
+**Cause:** The plugin adds ad hoc filters as a filter on the table each query reads. It leaves a filter out of a query whose table doesn't have the filter's column. A key that is an alias in the outer `SELECT`, such as `level` for `SeverityText AS level`, filters the aliased expression instead.
+
+The plugin leaves out a filter on another alias unless the table has a column of that name. Examples are an alias in a subquery, a CTE, or a `JOIN` query, an aggregate alias such as `count() AS total`, and an alias whose expression reads another alias, such as `lower(sev) AS level`.
 
 When the plugin can't read a table's columns with `DESC TABLE`, it applies every filter. ClickHouse then rejects a filter on a missing column with the error above.
 
@@ -455,6 +457,20 @@ When the plugin can't read a table's columns with `DESC TABLE`, it applies every
 1. Define the alias in the outer `SELECT` that reads the table, or filter on a column of the table, for example `SeverityText` instead of `level`.
 2. Check that the data source user can run `DESC TABLE` on the table the panel reads.
 3. With **Hide table name in ad hoc filters** off, use a table-qualified key (`table.column`) so the filter applies only to the table it names. Refer to [How ad hoc filters apply to each query](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#how-ad-hoc-filters-apply-to-each-query).
+
+#### An ad hoc filter matches other rows than the column's values
+
+**Symptoms:**
+
+- On one panel, an ad hoc filter matches nothing, or other rows than expected. The panel's `SELECT` gives a column's name to an expression, for example `formatReadableSize(memory_usage) AS memory_usage`.
+- An info icon in the panel header says that the filter tests the query's expression rather than the column.
+
+**Cause:** A filter whose key is an alias in the outer `SELECT` tests the aliased expression, also when the table has a column of that name. The values that the filter lists come from the column, and the filter compares a value with the expression's result, for example the formatted text `1.00 MiB`.
+
+**Solution:**
+
+1. With **Hide table name in ad hoc filters** off, choose the key with the table name, such as `query_log.memory_usage`, to filter on the column.
+2. Or give the expression another alias, such as `formatReadableSize(memory_usage) AS memory`, so that the key names the column again.
 
 #### Ad hoc filters produce incorrect or missing results
 

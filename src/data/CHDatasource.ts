@@ -24,6 +24,7 @@ import {
   MetricFindValue,
   QueryFilterOptions,
   QueryFixAction,
+  QueryResultMetaNotice,
   ScopedVars,
   SupplementaryQueryOptions,
   SupplementaryQueryType,
@@ -75,7 +76,7 @@ import {
   MetricTables,
   resolveMetricTables,
 } from './metrics';
-import { AdHocFilter, FilterApplicability, leftOutFiltersNotice } from './adHocFilter';
+import { AdHocFilter, aliasFilterNotice, FilterApplicability, leftOutFiltersNotice } from './adHocFilter';
 import {
   buildLogLevelAggregateExpressions,
   DEFAULT_LOGS_ALIAS,
@@ -2204,25 +2205,32 @@ export class Datasource
   }
 
   // Adds a notice to the frames of each query that leaves ad-hoc filters out, so
-  // a panel that shows data without a filter says so. Grafana shows it in the
-  // panel header and in the query editor row.
+  // a panel that shows data without a filter says so, and one for filters that
+  // test something other than the column their key names. Grafana shows them in
+  // the panel header and in the query editor row.
   private addAdHocFilterNotices(request: DataQueryRequest<CHQuery>, response: DataQueryResponse) {
     const filters = request.filters ?? [];
     if (filters.length === 0) {
       return;
     }
-    const notices = new Map<string, string>();
+    const notices = new Map<string, string[]>();
     for (const target of request.targets) {
       const sql = this.filterQuery(target) ? this.interpolateForAdHocFilters(target, request.scopedVars) : '';
-      const text = sql === '' ? undefined : leftOutFiltersNotice(filters, this.adHocFilterApplicability(sql, filters));
-      if (text) {
-        notices.set(target.refId, text);
+      if (sql === '') {
+        continue;
+      }
+      const applicability = this.adHocFilterApplicability(sql, filters);
+      const texts = [leftOutFiltersNotice(filters, applicability), aliasFilterNotice(filters, applicability)];
+      const present = texts.filter((text): text is string => text !== undefined);
+      if (present.length > 0) {
+        notices.set(target.refId, present);
       }
     }
     for (const frame of (response.data as DataFrame[]) || []) {
-      const text = notices.get(frame.refId ?? '');
-      if (text) {
-        frame.meta = { ...frame.meta, notices: [...(frame.meta?.notices ?? []), { severity: 'info', text }] };
+      const texts = notices.get(frame.refId ?? '');
+      if (texts) {
+        const added = texts.map((text): QueryResultMetaNotice => ({ severity: 'info', text }));
+        frame.meta = { ...frame.meta, notices: [...(frame.meta?.notices ?? []), ...added] };
       }
     }
   }
