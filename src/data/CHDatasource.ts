@@ -159,7 +159,6 @@ const MAP_KEY_PROBE_ROW_SAMPLE = 100000;
 const ADHOC_PROBE_TIME_WINDOW = 'INTERVAL 6 HOUR';
 const JSON_PATH_SUGGESTION_LIMIT = 5000;
 const VALUE_SUGGESTION_TIMEOUT_S = 5;
-const EXPLAIN_TIMEOUT_S = 5;
 // A query that places ad-hoc filters itself with the $__adHocFilters macro; the
 // same test applyTemplateVariables makes.
 const ADHOC_FILTERS_MACRO = /\$__adHocFilters\s*\(\s*['"](.+?)['"]\s*\)/;
@@ -1434,28 +1433,6 @@ export class Datasource
   }
 
   /**
-   * Returns ClickHouse's error for `sql`, or undefined when the query is valid. EXPLAIN PLAN resolves
-   * tables and columns without reading data, after the query path expands macros and variables.
-   */
-  async explainError(sql: string, range?: TimeRange): Promise<string | undefined> {
-    // The newline keeps a trailing `--` comment in `sql` from swallowing the SETTINGS clause.
-    const rawSql = `EXPLAIN PLAN ${sql}\nSETTINGS max_execution_time=${EXPLAIN_TIMEOUT_S}`;
-    const response = await firstValueFrom(
-      this.query({
-        targets: [{ rawSql, format: 1, refId: 'explain', editorType: EditorType.SQL }],
-        range: range ?? this.metricsLookupRange(),
-      } as DataQueryRequest<CHQuery>)
-    );
-    return response.errors?.[0]?.message;
-  }
-
-  /** The names in system.table_functions, fetched once. Empty when the lookup fails. */
-  fetchTableFunctions(): Promise<string[]> {
-    this._tableFunctions ??= this.fetchData('SELECT name FROM system.table_functions');
-    return this._tableFunctions;
-  }
-
-  /**
    * The range of the metrics editor's metadata lookups. A page without a dashboard range, such as a
    * new alert rule, falls back to the last 6 hours, the window the discovery queries already read.
    */
@@ -2037,7 +2014,6 @@ export class Datasource
   }
 
   private readonly _editorColumnCache = new Map<string, Promise<TableColumn[]>>();
-  private _tableFunctions?: Promise<string[]>;
 
   /**
    * Columns for the SQL editor's completions: the schema columns plus the paths
