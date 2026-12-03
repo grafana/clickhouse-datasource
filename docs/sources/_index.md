@@ -37,7 +37,8 @@ The ClickHouse data source plugin allows you to query and visualize ClickHouse d
 | ---------------- | -------------- |
 | 12.1.0 and later | v4.26+         |
 | 11.6.0 – 12.0.x  | v4.15 – v4.25  |
-| 9.x – 11.5.x     | v4.0 – v4.14   |
+| 9.5.0 – 11.5.x   | v4.0 – v4.14   |
+| 9.0.0 – 9.4.x    | v3.x           |
 
 {{< admonition type="note" >}}
 
