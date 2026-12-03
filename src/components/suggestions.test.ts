@@ -31,6 +31,19 @@ describe('functionDocumentation', () => {
     );
   });
 
+  it('keeps a bracket in the text before a link', () => {
+    // The p argument of LpNorm, as ClickHouse 26.11 documents it.
+    const doc = functionDocumentation({
+      name: 'LpNorm',
+      arguments:
+        '- `p` — The power. Possible values are real numbers in the range `[1; inf)`. [`UInt*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)',
+    } as SqlFunction);
+
+    expect(doc.value).toBe(
+      '**Arguments**\n\n- `p` — The power. Possible values are real numbers in the range `[1; inf)`. `UInt*` or `Float*`'
+    );
+  });
+
   it('names the function an alias stands for, and says when there is nothing to show', () => {
     expect(functionDocumentation({ name: 'toLower', aliasTo: 'lower' } as SqlFunction).value).toBe('Alias of `lower`.');
     expect(functionDocumentation({ name: 'myUdf' } as SqlFunction).value).toBe('No description.');

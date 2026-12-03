@@ -499,7 +499,7 @@ function columnSuggestions(columns: TableColumn[], range: Range, prefix?: string
 
 // ClickHouse documents its functions in Markdown, with links relative to its own docs site, which
 // lead nowhere from Grafana, so those keep only their text.
-const relativeLink = /\[([^\]]*)\]\((?!https?:\/\/)[^)]*\)/g;
+const relativeLink = /\[([^\[\]]*)\]\((?!https?:\/\/)[^)]*\)/g;
 const markdown = (text: string) => text.replace(relativeLink, '$1').trim();
 
 /** The function's syntax, description, arguments and return value, rendered as Markdown. */
