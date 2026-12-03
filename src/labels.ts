@@ -473,12 +473,6 @@ export default {
         'h, d or w (e.g. 10s, 5m, 1d). Leave empty to use the interval Grafana picks.',
       error: 'Invalid duration. Use one number plus a unit of ms, s, m, h, d or w — for example 10s, 5m or 1d.',
     },
-    AskSqlInput: {
-      label: 'Ask a question',
-      placeholder: 'Describe the data you want, for example: error count per service over time',
-      submit: 'Generate SQL',
-      errorTitle: 'Could not generate a valid query',
-    },
     LimitEditor: {
       label: 'Limit',
       tooltip: 'Limits the number of rows returned by the query',
