@@ -254,7 +254,7 @@ When **Configuration mode** is set to **Single source** and **Signal type** is s
 
 Leave the table names empty to use the exporter defaults. Tables that don't exist are skipped, and the `otel_metrics_exponential_histogram` table of older exporter versions is found automatically. Both the `Map` and the `JSON` (exporter option `json: true`) attribute column types are supported.
 
-**Save & test** fails when the metrics database doesn't exist, when a table name you set doesn't exist, or when none of the metric tables exist. A missing table with the default name passes, since a deployment without summaries, for example, may have no summary table.
+**Save & test** fails when the metrics database doesn't exist, when a table name you set doesn't exist, or when none of the metric tables exist. A missing table with the default name passes, because a deployment without summaries, for example, may have no summary table.
 
 #### Performance on large tables
 
