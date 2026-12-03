@@ -319,11 +319,11 @@ const unknownDatabase =
   'Code: 81. DB::Exception: Database telemetry does not exist. (UNKNOWN_DATABASE) (version 26.11.1.1102 (official build))';
 const unknownQuotedColumn =
   'Code: 47. DB::Exception: Unknown expression identifier `deployment.environment.nme`. In scope SELECT `deployment.environment.nme` FROM otel_logs LIMIT 1. (UNKNOWN_IDENTIFIER) (version 26.11.1.1102 (official build))';
-// The wording of servers older than the analyzer.
+// The wording of servers older than the analyzer, as ClickHouse 23.8 prints it.
 const olderMissingColumn =
-  "Code: 47. DB::Exception: Missing columns: 'ServiceNme' while processing query: 'SELECT ServiceNme FROM otel_logs', required columns: 'ServiceNme', maybe you meant: ['ServiceName']. (UNKNOWN_IDENTIFIER)";
+  "Code: 47. DB::Exception: Missing columns: 'ServiceNme' while processing query: 'SELECT ServiceNme FROM otel_logs', required columns: 'ServiceNme', maybe you meant: 'ServiceName'. (UNKNOWN_IDENTIFIER)";
 const olderMissingColumns =
-  "Code: 47. DB::Exception: Missing columns: 'a' 'b' while processing query: 'SELECT a, b FROM t'";
+  "Code: 47. DB::Exception: Missing columns: 'b' 'a' while processing query: 'SELECT a, b FROM t', required columns: 'a' 'b'. (UNKNOWN_IDENTIFIER)";
 
 describe('parseUnknownName', () => {
   it.each([
@@ -342,7 +342,7 @@ describe('parseUnknownName', () => {
       olderMissingColumn,
       { kind: 'column', names: ['ServiceNme'], suggestion: 'ServiceName' },
     ],
-    ['several missing columns on an older server', olderMissingColumns, { kind: 'column', names: ['a', 'b'] }],
+    ['several missing columns on an older server', olderMissingColumns, { kind: 'column', names: ['b', 'a'] }],
   ])('reads %s', (_label, message, expected) => {
     expect(parseUnknownName(message)).toEqual(expected);
   });

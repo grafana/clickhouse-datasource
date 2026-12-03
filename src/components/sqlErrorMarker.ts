@@ -261,9 +261,10 @@ export function parseUnknownName(message: string): UnknownNameError | undefined 
   return undefined;
 }
 
-// `Maybe you meant: ['ServiceName']` for columns and functions, `Maybe you meant otel.otel_logs?` for tables.
+// `Maybe you meant: ['ServiceName']` for columns and functions, `maybe you meant: 'ServiceName'` for a
+// missing column on servers older than the analyzer, and `Maybe you meant otel.otel_logs?` for tables.
 function parseSuggestion(message: string): string | undefined {
-  const list = /maybe you meant:\s*\[\s*'([^']+)'/i.exec(message);
+  const list = /maybe you meant:\s*\[?\s*'([^']+)'/i.exec(message);
   if (list) {
     return list[1];
   }
