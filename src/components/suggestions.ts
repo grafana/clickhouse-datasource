@@ -1,7 +1,8 @@
 import { getTemplateSrv } from '@grafana/runtime';
 import { Monaco, monacoTypes } from '@grafana/ui';
 import { Range } from './sqlProvider';
-import { keywords, TokenType } from 'ch-parser/types';
+import { keywords, Token, TokenType } from 'ch-parser/types';
+import { Lexer } from 'ch-parser/lexer';
 import { SqlFunction, TableColumn } from 'types/queryBuilder';
 import { pluginMacros } from 'ch-parser/pluginMacros';
 import { quoteColumnIfUnsafe } from 'data/jsonPath';
@@ -53,7 +54,7 @@ interface ArrayJoinAlias {
 interface CursorData {
   clause: ClauseType;
   // The last clause keyword the cursor is past, ignoring names: USING in `USING (id, |`.
-  keywordClause?: ClauseType;
+  keyword?: QueryNode;
   identifiers: string[];
   database?: string;
   table?: string;
@@ -165,7 +166,7 @@ function getCursorInSelectQueryNode(
         } else if (cursorPosition > node.token.end && node.clause !== ClauseType.None) {
           cursorData.clause = node.clause;
           if (node.clause !== ClauseType.Identifier) {
-            cursorData.keywordClause = node.clause;
+            cursorData.keyword = node;
           }
         }
     }
@@ -235,6 +236,7 @@ export async function getSuggestions(
     schema,
     range,
     text,
+    cursorPosition,
     typedVariableStart(text, cursorPosition)
   );
   return dedupeSuggestions(results);
@@ -275,6 +277,7 @@ async function getSuggestionsFromCursorData(
   schema: Schema,
   range: Range,
   text: string,
+  cursorPosition: number,
   typed: TypedVariableStart = { start: '', closed: false }
 ): Promise<monacoTypes.languages.CompletionItem[]> {
   let results: monacoTypes.languages.CompletionItem[] = [];
@@ -372,7 +375,9 @@ async function getSuggestionsFromCursorData(
       const sqlFunctions = await fetchFunctionSuggestions(schema, range);
       results.push(...sqlFunctions);
 
-      const inUsing = data.keywordClause === ClauseType.Using;
+      const inUsing =
+        data.keyword?.clause === ClauseType.Using &&
+        inUsingList(text.substring(data.keyword.token.end, cursorPosition));
       results.push(...(await fetchSourceFieldSuggestions(schema, range, text, data.sources, data.prefix, inUsing)));
 
       break;
@@ -496,6 +501,37 @@ async function sourceColumns(schema: Schema, text: string, source: ColumnSource)
     return cteSourceColumns(schema, text, source.cte);
   }
   return schema.columns(source.database || schema.defaultDatabase || 'default', source.table);
+}
+
+// Whether `text`, from a USING keyword to the cursor, is still in its list of names. The list ends
+// at its closing bracket, or without brackets (`USING id, name`) at a name that no comma follows.
+function inUsingList(text: string): boolean {
+  const tokens: Token[] = [];
+  const lexer = new Lexer(text);
+  for (let token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken()) {
+    if (token.isSignificant()) {
+      tokens.push(token);
+    }
+  }
+
+  if (tokens[0]?.type === TokenType.OpeningRoundBracket) {
+    let depth = 0;
+    for (const token of tokens) {
+      if (token.type === TokenType.OpeningRoundBracket) {
+        depth++;
+      } else if (token.type === TokenType.ClosingRoundBracket && --depth === 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Names at even places and commas between them, ending with a comma or with the name being typed.
+  const last = tokens[tokens.length - 1];
+  return (
+    tokens.every((token, i) => (token.type === TokenType.Comma) === (i % 2 === 1)) &&
+    (!last || last.type === TokenType.Comma || last.end === text.length)
+  );
 }
 
 // The columns of every table that the cursor's select reads. A name that several of them have is

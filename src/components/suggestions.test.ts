@@ -782,11 +782,42 @@ describe('Suggestions for qualified names, JOINs and set operations', () => {
     ['with aliases', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (|'],
     ['without aliases', 'SELECT * FROM otel.otel_logs JOIN otel.otel_traces USING (|'],
     ['after the first name', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (Timestamp, |'],
+    ['without brackets', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING |'],
+    [
+      'without brackets, after the first name',
+      'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING Timestamp, |',
+    ],
   ])('offers bare names in USING %s', async (_label, sql) => {
     const offered = await labels(sql);
     expect(offered).toEqual(expect.arrayContaining(['TraceId', 'SpanName']));
     expect(offered).not.toContain('l.TraceId');
     expect(offered).not.toContain('otel_logs.TraceId');
+  });
+
+  it.each([
+    ['in brackets', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (Timestamp, Tra|'],
+    ['without brackets', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING Timestamp, Tra|'],
+  ])('offers a bare name in USING while it is typed %s', async (_label, sql) => {
+    const offered = await labels(sql);
+    expect(offered).toContain('TraceId');
+    expect(offered).not.toContain('l.TraceId');
+  });
+
+  it.each([
+    ['after its brackets', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (Timestamp) PREWHERE |'],
+    ['in QUALIFY', 'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (Timestamp) QUALIFY |'],
+    [
+      'in a WINDOW',
+      'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING (Timestamp) WINDOW w AS (PARTITION BY |)',
+    ],
+    [
+      'after a list without brackets',
+      'SELECT * FROM otel.otel_logs AS l JOIN otel.otel_traces AS t USING Timestamp PREWHERE |',
+    ],
+  ])('qualifies shared names again %s', async (_label, sql) => {
+    const offered = await labels(sql);
+    expect(offered).toEqual(expect.arrayContaining(['l.TraceId', 't.TraceId']));
+    expect(offered).not.toContain('TraceId');
   });
 
   it('reads PASTE JOIN as a join, not as the alias of the table before it', async () => {
