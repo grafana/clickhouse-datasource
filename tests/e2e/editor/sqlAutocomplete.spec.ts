@@ -237,3 +237,42 @@ test.describe('SQL editor function documentation', () => {
     await expect(details).not.toContainText('Case insensitive:');
   });
 });
+
+test.describe('SQL editor autocomplete over a JOIN', () => {
+  test('suggests the columns of the table an alias names', async ({ page }) => {
+    skipFixtureTestsOnCloud('map_events.sql');
+    await page.goto(exploreUrl());
+    // `labels` is a column of map_events only, and `level` one of events only.
+    await typeSqlLeavingSuggestionsOpen(
+      page,
+      'SELECT * FROM e2e_test.events AS e JOIN e2e_test.map_events AS m ON e.service = m.service WHERE m.'
+    );
+
+    const labels = page.locator('.monaco-editor .suggest-widget.visible .monaco-list-row .label-name');
+    await expect
+      .poll(async () => (await labels.allTextContents()).map((l) => l.trim()))
+      .toEqual(expect.arrayContaining(['labels', 'timestamp']));
+    expect((await labels.allTextContents()).map((l) => l.trim())).not.toContain('level');
+  });
+});
+
+test.describe('SQL editor autocomplete with SELECT aliases', () => {
+  test('suggests a SELECT alias in ORDER BY', async ({ page }) => {
+    skipFixtureTestsOnCloud('seed.sql');
+    await page.goto(exploreUrl());
+    await typeSqlLeavingSuggestionsOpen(
+      page,
+      'SELECT level, count() AS total FROM e2e_test.events GROUP BY level ORDER BY to'
+    );
+    // Typed this fast, the list Monaco opened partway through can stay open with only its own word
+    // suggestions, so ask for suggestions at the cursor.
+    await page.keyboard.press('Control+Space');
+
+    // Monaco can offer `total` as a word of the query too, with the text icon. The alias comes from
+    // the plugin as a column suggestion.
+    const total = page
+      .locator('.monaco-editor .suggest-widget.visible .monaco-list-row')
+      .filter({ has: page.locator('.label-name', { hasText: /^total$/ }) });
+    await expect(total.locator('.codicon-symbol-field')).toBeVisible();
+  });
+});
