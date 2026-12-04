@@ -181,7 +181,10 @@ export default {
         },
         validateSql: {
           label: 'Validate SQL',
-          tooltip: 'Validate SQL in the editor.',
+          tooltip:
+            'When enabled, the SQL editor marks syntax errors and unknown columns, functions and tables while you ' +
+            'edit a query, before it runs. After a pause in typing, the editor asks ClickHouse to explain the query, ' +
+            'which reads no data. Dashboards run their queries as before.',
         },
         enableMapKeysDiscovery: {
           label: 'Suggest Map keys and JSON paths',
