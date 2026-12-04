@@ -513,6 +513,9 @@ export default {
       text: (queryType: string, signalType: string) =>
         `This query was built for ${queryType}, so it cannot be shown in the ${signalType} editor of this data source. Use the data source defaults to replace it, or keep editing it here.`,
       action: 'Use data source defaults',
+      otherTableTitle: (table: string) => `This data source queries ${table}`,
+      otherTableText: (queryTable: string, table: string) =>
+        `This query reads ${queryTable} instead. Use the data source defaults to point it at ${table}, keeping the filters that fit.`,
       replacedTitle: (signalType: string) => `Switched to a ${signalType} data source`,
       replacedText: (queryType: string, signalType: string) =>
         `The ${queryType} query came from another data source, so it was replaced by an empty ${signalType} query. Pick a metric to run it.`,

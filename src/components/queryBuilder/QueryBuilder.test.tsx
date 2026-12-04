@@ -841,6 +841,61 @@ describe('QueryBuilder', () => {
       });
     });
 
+    const otherTableCases: Array<{ name: string; query: QueryBuilderOptions; expectNotice: boolean }> = [
+      {
+        // Only the table differs, so the query may just as well be one saved for another table.
+        name: 'offers to retarget a logs query that reads another table outside Explore, and keeps it',
+        query: carriedOverLogsQuery,
+        expectNotice: true,
+      },
+      {
+        name: 'offers it for a query recorded as this data source that reads another table outside Explore',
+        query: {
+          ...carriedOverLogsQuery,
+          meta: { ...carriedOverLogsQuery.meta, datasourceUid: 'single-table-app-logs' },
+        },
+        expectNotice: true,
+      },
+      {
+        name: 'offers nothing outside Explore once the query reads the table the data source queries',
+        query: { ...carriedOverLogsQuery, table: 'app_logs' },
+        expectNotice: false,
+      },
+    ];
+
+    it.each(otherTableCases)('$name', async ({ query, expectNotice }) => {
+      const { builderOptionsDispatch, onQueryChange, onRunQuery } = renderBuilder(
+        CoreApp.PanelEditor,
+        otherLogsDs,
+        query
+      );
+
+      expect(await screen.findByTestId('compact-filter-bar')).toBeInTheDocument();
+      const notice = screen.queryByTestId(selectors.components.QueryBuilder.signalDefaultsNotice);
+      if (expectNotice) {
+        expect(notice).toHaveTextContent('This query reads otel_v2.otel_logs instead.');
+      } else {
+        expect(notice).not.toBeInTheDocument();
+      }
+      expect(builderOptionsDispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'set_all_options' }));
+      expect(onQueryChange).not.toHaveBeenCalled();
+      expect(onRunQuery).not.toHaveBeenCalled();
+    });
+
+    it('retargets it to this data source logs table when the offered defaults are used outside Explore', async () => {
+      const { onQueryChange, onRunQuery } = renderBuilder(CoreApp.PanelEditor, otherLogsDs, carriedOverLogsQuery);
+
+      fireEvent.click(await screen.findByTestId(selectors.components.QueryBuilder.useSignalDefaultsButton));
+
+      await waitFor(() => expect(onRunQuery).toHaveBeenCalledTimes(1));
+      expect(otherLogsDs.getColumnsCached).toHaveBeenCalledWith('otel_v2', 'app_logs');
+      const converted = onQueryChange.mock.calls[0][0];
+      expect(converted).toMatchObject({ database: 'otel_v2', table: 'app_logs', queryType: QueryType.Logs });
+      expect(converted.filters).toEqual([serviceFilter, severityFilter]);
+      expect(converted.meta.logMessageLike).toBe('timeout');
+      expect(converted.meta.datasourceUid).toBe('single-table-app-logs');
+    });
+
     it('leaves a query that already belongs to the data source alone in Explore', async () => {
       const { builderOptionsDispatch, onRunQuery } = renderBuilder(CoreApp.Explore, otherLogsDs, {
         ...carriedOverLogsQuery,

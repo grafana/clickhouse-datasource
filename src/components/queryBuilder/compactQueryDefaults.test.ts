@@ -9,6 +9,7 @@ import {
   isDefaultCompactQuery,
   isMetricsEditorQuery,
   isQueryFromOtherSingleTableSource,
+  isQueryOnOtherTable,
   isSameQueryOptions,
   shouldBuildCompactQueryDefaults,
   withDatasourceUid,
@@ -197,6 +198,63 @@ describe('single-table location', () => {
 
     it('returns an empty table when none is configured', () => {
       expect(getSingleTableLocation(createSingleTableDatasource({}), 'traces')).toEqual({ database: '', table: '' });
+    });
+  });
+
+  describe('isQueryOnOtherTable', () => {
+    const cases: Array<{
+      name: string;
+      builderOptions: QueryBuilderOptions;
+      datasource: Datasource;
+      signalType: SignalType;
+      expected: boolean;
+    }> = [
+      {
+        name: 'is true when the query reads another table',
+        builderOptions: compactTracesOptions,
+        datasource: logsDs,
+        signalType: 'logs',
+        expected: true,
+      },
+      {
+        name: 'is true when only the database differs',
+        builderOptions: compactTracesOptions,
+        datasource: createSingleTableDatasource({ logs: { database: 'other', table: 'otel_traces' } }),
+        signalType: 'logs',
+        expected: true,
+      },
+      {
+        name: 'is false for the configured table',
+        builderOptions: compactTracesOptions,
+        datasource: tracesDs,
+        signalType: 'traces',
+        expected: false,
+      },
+      {
+        name: 'is false for a query without a table, which reads the configured one',
+        builderOptions: { ...compactTracesOptions, table: '' },
+        datasource: logsDs,
+        signalType: 'logs',
+        expected: false,
+      },
+      {
+        name: 'is false for a metrics data source, whose picked metric names its table',
+        builderOptions: compactMetricsOptions,
+        datasource: metricsDs,
+        signalType: 'metrics',
+        expected: false,
+      },
+      {
+        name: 'is false when the data source configures no table',
+        builderOptions: compactTracesOptions,
+        datasource: createSingleTableDatasource({}),
+        signalType: 'logs',
+        expected: false,
+      },
+    ];
+
+    it.each(cases)('$name', ({ builderOptions, datasource, signalType, expected }) => {
+      expect(isQueryOnOtherTable(builderOptions, datasource, signalType)).toBe(expected);
     });
   });
 
