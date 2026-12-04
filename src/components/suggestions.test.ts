@@ -668,12 +668,12 @@ SELECT t AS time, outcome AS series, sum(multiIf(pv < 0, 0, v >= pv, v - pv, v))
 FROM lagged WHERE t >= $__fromTime AND ${finalCursor}
 GROUP BY time, series ORDER BY time`;
 
-    it('suggests the histogram table columns in the WHERE of per_series', async () => {
-      expect(await labels(query('|', ''))).toEqual(['TimeUnix', 'MetricName', 'Count']);
+    it('suggests the histogram table columns and the aliases of per_series in its WHERE', async () => {
+      expect(await labels(query('|', ''))).toEqual(['TimeUnix', 'MetricName', 'Count', 't', 'sh', 'outcome', 'v']);
     });
 
-    it('suggests the columns of lagged in the outer WHERE', async () => {
-      expect(await labels(query('', '|'))).toEqual(['t', 'outcome', 'v', 'pv']);
+    it('suggests the columns of lagged and the outer aliases in the outer WHERE', async () => {
+      expect(await labels(query('', '|'))).toEqual(['t', 'outcome', 'v', 'pv', 'time', 'series', 'value']);
     });
   });
 });
@@ -910,6 +910,14 @@ describe('Suggestions for SELECT aliases and FROM subqueries', () => {
     ['HAVING', `${aliases} GROUP BY svc, minute HAVING |`],
     ['ORDER BY', `${aliases} GROUP BY svc, minute ORDER BY |`],
   ])('offers the aliases of the select list in %s, next to the columns', async (_label, sql) => {
+    expect(await labels(sql)).toEqual([...logs, 'svc', 'cnt', 'minute']);
+  });
+
+  it.each([
+    ['GROUP BY', `${aliases} GROUP BY svc, |`],
+    ['WHERE', `${aliases} WHERE ServiceName = 'a' AND |`],
+    ['ORDER BY', `${aliases} GROUP BY svc, minute ORDER BY cnt DESC, |`],
+  ])('offers the aliases after a name in %s', async (_label, sql) => {
     expect(await labels(sql)).toEqual([...logs, 'svc', 'cnt', 'minute']);
   });
 

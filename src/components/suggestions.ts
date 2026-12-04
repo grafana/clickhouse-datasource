@@ -704,7 +704,8 @@ const ALIAS_CLAUSES = new Set([ClauseType.Where, ClauseType.GroupBy, ClauseType.
 // The aliases that the select list of the cursor's select defines (`count() AS cnt`), in the
 // clauses after it. A lone column, aliased or not, is already offered as a column of its table.
 function selectAliasSuggestions(text: string, data: CursorData, range: Range) {
-  if (!data.selectList || !ALIAS_CLAUSES.has(data.clause)) {
+  // The clause keyword, not `data.clause`, which is Identifier after a name: `GROUP BY svc, |`.
+  if (!data.selectList || !data.keyword || !ALIAS_CLAUSES.has(data.keyword.clause)) {
     return [];
   }
   const aliases = selectListItems(text, data.selectList.begin, data.selectList.end).flatMap(
