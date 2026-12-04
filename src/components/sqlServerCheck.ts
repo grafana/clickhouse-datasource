@@ -216,7 +216,10 @@ export function getMacroErrorMarkers(message: string, sql: string): QueryErrorMa
     .replace(/, usage: /, '. Usage: ')
     .trim();
   const uses = findIdentifier(sql, name);
-  const exact = uses.filter(([, end]) => sql.substring(end).replace(/^\s*/, '').startsWith(`(${args})`));
+  // The plugin prints the arguments trimmed and joined with `, `, however they were spaced.
+  const squeeze = (text: string) => text.replace(/\s+/g, '');
+  const call = squeeze(`(${args})`);
+  const exact = uses.filter(([, end]) => squeeze(sql.substring(end)).startsWith(call));
   return (exact.length > 0 ? exact : uses).map(([begin, end]) => markRange(sql, begin, end, text));
 }
 

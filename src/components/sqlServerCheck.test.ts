@@ -133,6 +133,29 @@ describe('classify', () => {
     expect(outcome.kind === 'names' && outcome.markers.map((m) => m.startColumn)).toEqual([41]);
   });
 
+  it.each([
+    [
+      'without a space',
+      'SELECT $__timeInterval(Timestamp) AS t, $__timeInterval(Timestamp,5) AS u FROM otel.otel_logs',
+      1,
+      41,
+    ],
+    [
+      'over lines',
+      'SELECT $__timeInterval(Timestamp) AS t,\n  $__timeInterval(\n    Timestamp,\n    5\n  ) AS u\nFROM otel.otel_logs',
+      2,
+      3,
+    ],
+  ])('marks only the call whose arguments the plugin rejected, written %s', (_label, sql, line, column) => {
+    // The plugin prints the arguments trimmed and joined with ", ", however they are written.
+    const message =
+      'Could not apply macros: macro $__timeInterval(Timestamp, 5): unexpected number of arguments: $__timeInterval expected 1 argument(s), received 2, usage: $__timeInterval(timeColumn), the bucket size comes from the dashboard interval';
+    const outcome = classify(failed(message), sql, 'ast');
+    expect(outcome.kind === 'names' && outcome.markers.map((m) => [m.startLineNumber, m.startColumn])).toEqual([
+      [line, column],
+    ]);
+  });
+
   it('suggests the macro a misspelled one was meant to be', () => {
     const message = 'code: 46, message: Function with name `$__timeFilters` does not exist. In scope SELECT';
     const outcome = classify(failed(message), 'SELECT * FROM otel.otel_logs WHERE $__timeFilters(Timestamp)', 'tree');

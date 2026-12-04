@@ -102,6 +102,24 @@ test.describe('SQL editor validation', () => {
     await expectHasErrorMarker(page);
   });
 
+  // The plugin rejects the call before ClickHouse sees it; the marker carries the plugin's usage text.
+  test('marks a macro call the plugin cannot expand before the query runs', async ({ page }) => {
+    const sql = 'SELECT count() FROM e2e_test.events WHERE $__timeFilter()';
+    await page.goto(exploreUrl());
+    await enterSqlAndWaitForCheck(page, sql);
+
+    const start = sql.indexOf('$__timeFilter') + 1;
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Reflect.get(window, 'monaco')
+            .editor.getModelMarkers({ owner: 'clickhouse-query-check' })
+            .map(({ startColumn, message }: { startColumn: number; message: string }) => ({ startColumn, message }))
+        )
+      )
+      .toEqual([{ startColumn: start, message: expect.stringContaining('$__timeFilter expected 1 argument(s)') }]);
+  });
+
   // Control test: without this, all the positive assertions above would still
   // pass if validation were silently disabled (no validator → no markers). This
   // confirms the editor → validator → Monaco marker pipeline is actually wired.
