@@ -251,12 +251,18 @@ function getRefFilter(e: ExprRef, filters: Filter[], i: number, notFlag: boolean
   return { i, notFlag };
 }
 
+// The parser keeps a string literal's backslash escapes as typed. The generator doubles each backslash,
+// so undo that here (`\X` -> `X`) or every switch from the SQL editor to the builder doubles them again.
+function unescapeStringLiteral(s: string): string {
+  return s.replace(/\\(.)/g, '$1');
+}
+
 function getListFilter(filters: Filter[], i: number, e: ExprList): number {
   filters[i] = {
     ...filters[i],
     value: e.expressions.map((x) => {
       const k = x as ExprString;
-      return k.value;
+      return unescapeStringLiteral(k.value);
     }),
     type: 'string',
   } as Filter;
@@ -304,7 +310,8 @@ function getStringFilter(filters: Filter[], i: number, e: ExprString): number {
     filters[i] = { ...filters[i], key: e.value } as Filter;
     return i;
   }
-  const value = [FilterOperator.In, FilterOperator.NotIn].includes(filters[i].operator) ? [e.value] : e.value;
+  const literal = unescapeStringLiteral(e.value);
+  const value = [FilterOperator.In, FilterOperator.NotIn].includes(filters[i].operator) ? [literal] : literal;
   filters[i] = { ...filters[i], value, type: 'string' } as Filter;
   i++;
   return i;

@@ -412,6 +412,40 @@ describe('getQueryOptionsFromSql', () => {
   );
 
   testCondition(
+    'round-trips a backslash in an equality filter value',
+    `SELECT count(id) FROM "db"."foo" WHERE ( path = 'C:\\\\temp\\\\new' )`,
+    {
+      queryType: QueryType.Table,
+      mode: BuilderMode.Aggregate,
+      database: 'db',
+      table: 'foo',
+      columns: [],
+      aggregates: [{ column: 'id', aggregateType: AggregateType.Count, alias: undefined }],
+      filters: [
+        { key: 'path', operator: FilterOperator.Equals, value: 'C:\\temp\\new', type: 'string' } as StringFilter,
+      ],
+      limit: undefined,
+    }
+  );
+
+  testCondition(
+    'round-trips a backslash in an IN filter value',
+    `SELECT count(id) FROM "db"."foo" WHERE ( path IN ('C:\\\\temp', 'D:\\\\data') )`,
+    {
+      queryType: QueryType.Table,
+      mode: BuilderMode.Aggregate,
+      database: 'db',
+      table: 'foo',
+      columns: [],
+      aggregates: [{ column: 'id', aggregateType: AggregateType.Count, alias: undefined }],
+      filters: [
+        { key: 'path', operator: FilterOperator.In, value: ['C:\\temp', 'D:\\data'], type: 'string' } as MultiFilter,
+      ],
+      limit: undefined,
+    }
+  );
+
+  testCondition(
     'handles aggregation with a NOT IN filter',
     `SELECT count(id) FROM "db"."foo" WHERE ( stagename NOT IN ('Deal Won', 'Deal Lost') )`,
     {
