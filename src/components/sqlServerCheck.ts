@@ -21,9 +21,10 @@ import {
  * unknown column, function or table is marked before the query runs. The text goes through the
  * normal query path with `EXPLAIN QUERY TREE` on a line of its own above it, so variables and
  * macros expand as they do on Run. ClickHouse parses the query and resolves names without reading
- * data. Resolving names executes scalar subqueries, so a query with one is only parsed
- * (`EXPLAIN AST`). Only errors that can be placed in the text become markers, and only failures to
- * reach or use the server (network, timeouts, quotas, authentication) pause the checks.
+ * data. Resolving names executes scalar subqueries, infers the schema of table functions, loads
+ * dictionaries and evaluates file(), so a query with any of them is only parsed (`EXPLAIN AST`).
+ * Only errors that can be placed in the text become markers, and only failures to reach or use the
+ * server (network, timeouts, quotas, authentication) pause the checks.
  */
 
 export type CheckOutcome =
@@ -35,8 +36,9 @@ export type CheckOutcome =
 
 type Mode = 'tree' | 'ast';
 const prefixes: Record<Mode, string> = { tree: 'EXPLAIN QUERY TREE\n', ast: 'EXPLAIN AST\n' };
-// Lets an administrator find these queries in system.query_log. It follows the text, so positions don't move.
-const suffix = '\n-- grafana: query check';
+// Lets an administrator find these queries in system.query_log. It follows the text, so positions
+// don't move, and it's a SQLCommenter tag, which macro expansion keeps while it blanks other comments.
+const suffix = "\n/* grafana_check='true' */";
 
 const maxLength = 20000;
 const timeoutMs = 4000;
@@ -103,27 +105,68 @@ function recordResult(gate: Gate, outcome: CheckOutcome, now: number) {
 
 // A subquery after one of these is a table, a CTE, an IN list or part of a set operation, which
 // resolving names doesn't execute. Anywhere else it is a scalar subquery, which it does.
-const tableContext = new Set(['FROM', 'JOIN', 'IN', 'AS', 'UNION', 'ALL', 'DISTINCT', 'EXCEPT', 'INTERSECT']);
+const tableContext = new Set(['FROM', 'JOIN', 'IN', 'AS', 'UNION', 'EXCEPT', 'INTERSECT']);
 
-/** Whether resolving the query's names would execute a subquery. */
-export function hasScalarSubquery(sql: string): boolean {
+// The significant tokens of `sql`, or undefined when it doesn't lex.
+function significantTokens(sql: string): Token[] | undefined {
   const lexer = new Lexer(sql);
   const tokens: Token[] = [];
   for (let token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken()) {
     if (token.isError()) {
-      return true;
+      return undefined;
     }
     if (token.isSignificant()) {
       tokens.push(token);
     }
+  }
+  return tokens;
+}
+
+/** Whether resolving the query's names would execute a subquery. */
+export function hasScalarSubquery(sql: string): boolean {
+  const tokens = significantTokens(sql);
+  if (!tokens) {
+    return true;
   }
   return tokens.some((token, i) => {
     const next = tokens[i + 1]?.text.toUpperCase();
     if (token.type !== TokenType.OpeningRoundBracket || (next !== 'SELECT' && next !== 'WITH')) {
       return false;
     }
-    return i > 0 && !tableContext.has(tokens[i - 1].text.toUpperCase());
+    // `UNION DISTINCT (SELECT ...)` is a set operation, and `SELECT DISTINCT (SELECT ...)` a scalar subquery.
+    const previous = tokens[i - 1]?.text.toUpperCase();
+    const context = previous === 'ALL' || previous === 'DISTINCT' ? tokens[i - 2]?.text.toUpperCase() : previous;
+    return context !== undefined && !tableContext.has(context);
   });
+}
+
+/**
+ * Whether resolving the query's names would read data from outside the query: a table function
+ * infers its schema, so `url()` fetches its URL, a dictionary function loads its dictionary, and
+ * `file()` reads a file on the server.
+ */
+export function readsDataToResolve(sql: string): boolean {
+  const tokens = significantTokens(sql);
+  if (!tokens) {
+    return true;
+  }
+  return tokens.some((token, i) => {
+    if (token.type !== TokenType.BareWord || tokens[i + 1]?.type !== TokenType.OpeningRoundBracket) {
+      return false;
+    }
+    const name = token.text.toLowerCase();
+    const tableFunction = tokens[i - 1]?.matchKeyword('FROM') || tokens[i - 1]?.matchKeyword('JOIN');
+    return tableFunction || name.startsWith('dict') || name === 'file';
+  });
+}
+
+// Only a query can be explained: `EXPLAIN QUERY TREE` around `SHOW TABLES` is a syntax error.
+function isQuery(sql: string): boolean {
+  const first = significantTokens(sql)?.[0];
+  return (
+    first !== undefined &&
+    (first.matchKeyword('SELECT') || first.matchKeyword('WITH') || first.type === TokenType.OpeningRoundBracket)
+  );
 }
 
 /** Moves an error position back into the editor text: the server saw the EXPLAIN line above it. */
@@ -135,7 +178,8 @@ export function toEditorCoordinates(message: string, mode: Mode): string {
 }
 
 function messagesOf(response: DataQueryResponse): string[] {
-  const errors: DataQueryError[] = response.errors ?? [];
+  // A response that isn't 200, such as a 502, has only `error`.
+  const errors: DataQueryError[] = response.errors ?? (response.error ? [response.error] : []);
   return errors
     .flatMap((e) => [e.message, e.data?.message])
     .filter((m): m is string => typeof m === 'string' && m.length > 0);
@@ -180,7 +224,8 @@ export function classify(response: DataQueryResponse, sql: string, mode: Mode): 
           : { kind: 'skipped', reason: 'name not in the editor text' };
       }
     }
-    if (messages.some((m) => /QUERY TREE|analyzer/i.test(m))) {
+    // As ClickHouse 23.8 words it: "EXPLAIN QUERY TREE is only supported with a new analyzer".
+    if (messages.some((m) => /EXPLAIN QUERY TREE is only supported with a new analyzer/i.test(m))) {
       return { kind: 'skipped', reason: 'no query tree on this server' };
     }
   }
@@ -227,6 +272,9 @@ export function createSqlServerCheck(datasource: Datasource, refId: string, getR
       // The lexer check already marks an unclosed string or comment.
       return Promise.resolve({ kind: 'skipped', reason: 'lexer error' });
     }
+    if (!isQuery(sql)) {
+      return Promise.resolve({ kind: 'skipped', reason: 'not a query' });
+    }
     const cached = cache.get(sql);
     if (cached) {
       return Promise.resolve(cached);
@@ -245,7 +293,7 @@ export function createSqlServerCheck(datasource: Datasource, refId: string, getR
     }
 
     cancel();
-    const mode: Mode = gate.parseOnly || hasScalarSubquery(sql) ? 'ast' : 'tree';
+    const mode: Mode = gate.parseOnly || hasScalarSubquery(sql) || readsDataToResolve(sql) ? 'ast' : 'tree';
     const request: DataQueryRequest<CHQuery> = {
       requestId,
       app: 'clickhouse-query-check',
@@ -285,7 +333,8 @@ export function createSqlServerCheck(datasource: Datasource, refId: string, getR
         if (outcome.kind === 'ok' || outcome.kind === 'syntax' || outcome.kind === 'names') {
           cache.set(sql, outcome);
           if (cache.size > cacheSize) {
-            cache.delete(cache.keys().next().value!);
+            const [oldest] = cache.keys();
+            cache.delete(oldest);
           }
         }
         settle(outcome);

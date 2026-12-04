@@ -32,7 +32,7 @@ async function expectHasErrorMarker(page: Page) {
 /** Resolves when the server has answered the query check for the text just typed. */
 function queryCheckAnswered(page: Page) {
   return page.waitForResponse(
-    (r) => r.url().includes('/api/ds/query') && (r.request().postData() ?? '').includes('-- grafana: query check')
+    (r) => r.url().includes('/api/ds/query') && (r.request().postData() ?? '').includes("grafana_check='true'")
   );
 }
 

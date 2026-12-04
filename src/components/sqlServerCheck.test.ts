@@ -2,7 +2,13 @@ import { DataQueryRequest, DataQueryResponse, getDefaultTimeRange, LoadingState 
 import { NEVER, Observable, of } from 'rxjs';
 import { Datasource } from 'data/CHDatasource';
 import { CHQuery } from 'types/sql';
-import { classify, createSqlServerCheck, hasScalarSubquery, toEditorCoordinates } from './sqlServerCheck';
+import {
+  classify,
+  createSqlServerCheck,
+  hasScalarSubquery,
+  readsDataToResolve,
+  toEditorCoordinates,
+} from './sqlServerCheck';
 
 const missingComma =
   "SELECT toStartOfInterval(Timestamp, INTERVAL 1 HOUR) AS t\n  concat(ServiceName, ' ', SeverityText) AS s, count() AS n\nFROM otel.otel_logs";
@@ -26,6 +32,8 @@ describe('hasScalarSubquery', () => {
     expect(hasScalarSubquery('SELECT (SELECT count() FROM otel.otel_logs)')).toBe(true);
     expect(hasScalarSubquery('SELECT a FROM t WHERE b > (SELECT avg(b) FROM t)')).toBe(true);
     expect(hasScalarSubquery('WITH (SELECT max(x) FROM t) AS m SELECT m')).toBe(true);
+    expect(hasScalarSubquery('SELECT DISTINCT (SELECT max(number) FROM numbers(400000000)) AS m')).toBe(true);
+    expect(hasScalarSubquery('SELECT ALL (SELECT 1) AS one')).toBe(true);
   });
 
   it('leaves tables, CTEs, IN lists and set operations alone', () => {
@@ -34,6 +42,31 @@ describe('hasScalarSubquery', () => {
     expect(hasScalarSubquery('SELECT * FROM t WHERE x IN (SELECT y FROM u)')).toBe(false);
     expect(hasScalarSubquery('SELECT * FROM t LEFT JOIN (SELECT 1 AS k) USING k')).toBe(false);
     expect(hasScalarSubquery('(SELECT 1) UNION ALL (SELECT 2)')).toBe(false);
+    expect(hasScalarSubquery('(SELECT 1) UNION DISTINCT (SELECT 2)')).toBe(false);
+  });
+});
+
+describe('readsDataToResolve', () => {
+  it.each([
+    ['a table function', "SELECT * FROM url('http://grafana:3000/api/health', 'JSONEachRow')"],
+    ['a joined table function', "SELECT * FROM t JOIN s3('https://bucket/x.parquet') AS s ON t.k = s.k"],
+    ['a table function in a CTE', "WITH x AS (SELECT * FROM remote('host', db.t)) SELECT * FROM x"],
+    ['a dictionary function', "SELECT dictGet('services', 'name', ServiceId) FROM t"],
+    ['another dictionary function', "SELECT dictGetOrDefault('services', 'name', ServiceId, '') FROM t"],
+    ['file()', "SELECT file('report.csv')"],
+  ])('finds %s', (_label, sql) => {
+    expect(readsDataToResolve(sql)).toBe(true);
+  });
+
+  it.each([
+    [
+      'tables and functions',
+      'SELECT count(), lower(ServiceName) FROM otel.otel_logs JOIN otel.otel_traces USING (TraceId)',
+    ],
+    ['a column named like a dictionary', 'SELECT dictionary FROM t'],
+    ['a subquery after FROM', 'SELECT * FROM (SELECT 1)'],
+  ])('leaves alone %s', (_label, sql) => {
+    expect(readsDataToResolve(sql)).toBe(false);
   });
 });
 
@@ -107,6 +140,31 @@ describe('classify', () => {
     }
     expect(classify(done, 'SELECT 1', 'tree')).toEqual({ kind: 'ok' });
   });
+
+  it('treats a response that has only an error, such as a 502, as the server being unavailable', () => {
+    const badGateway: DataQueryResponse = {
+      data: [],
+      state: LoadingState.Error,
+      error: { message: 'Bad Gateway', status: 502 },
+    };
+    expect(classify(badGateway, 'SELECT 1', 'tree')).toMatchObject({ kind: 'unavailable' });
+  });
+
+  it('reads only the message of a server without query trees as one', () => {
+    // As ClickHouse 23.8 answers EXPLAIN QUERY TREE, and a type error that names a column `analyzer_name`.
+    const noQueryTree =
+      'code: 48, message: EXPLAIN QUERY TREE is only supported with a new analyzer. Set allow_experimental_analyzer = 1.';
+    const typeError =
+      "code: 43, message: Illegal types String and UInt8 of arguments of function plus: In scope SELECT plus(analyzer_name, 1) FROM (SELECT 'a' AS analyzer_name)";
+    expect(classify(failed(noQueryTree), 'SELECT 1', 'tree')).toEqual({
+      kind: 'skipped',
+      reason: 'no query tree on this server',
+    });
+    expect(classify(failed(typeError), 'SELECT 1', 'tree')).toEqual({
+      kind: 'skipped',
+      reason: 'error without a position',
+    });
+  });
 });
 
 describe('createSqlServerCheck', () => {
@@ -123,8 +181,25 @@ describe('createSqlServerCheck', () => {
     await expect(check.check("SELECT 'unclosed")).resolves.toEqual({ kind: 'skipped', reason: 'lexer error' });
     await expect(check.check('SELECT 1')).resolves.toEqual({ kind: 'ok' });
     await expect(check.check('SELECT 1')).resolves.toEqual({ kind: 'ok' });
-    expect(sent(query)).toEqual(['EXPLAIN QUERY TREE\nSELECT 1\n-- grafana: query check']);
+    expect(sent(query)).toEqual(["EXPLAIN QUERY TREE\nSELECT 1\n/* grafana_check='true' */"]);
     expect(query.mock.calls[0][0].hideFromInspector).toBe(true);
+  });
+
+  it('sends nothing for a statement that is not a query', async () => {
+    const { datasource, query } = fakeDatasource(() => of(done));
+    await expect(createSqlServerCheck(datasource, 'A', getDefaultTimeRange).check('SHOW TABLES')).resolves.toEqual({
+      kind: 'skipped',
+      reason: 'not a query',
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('only parses a query that would read data to resolve its names', async () => {
+    const { datasource, query } = fakeDatasource(() => of(done));
+    await createSqlServerCheck(datasource, 'A', getDefaultTimeRange).check(
+      "SELECT * FROM url('http://grafana:3000/api/health', 'JSONEachRow')"
+    );
+    expect(sent(query)[0].startsWith('EXPLAIN AST\n')).toBe(true);
   });
 
   it('only parses a query with a scalar subquery', async () => {
