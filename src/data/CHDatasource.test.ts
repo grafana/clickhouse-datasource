@@ -1543,6 +1543,15 @@ describe('ClickHouseDatasource', () => {
       await expect(ds.fetchUniqueMapKeys('labels', 'db', 'events')).resolves.toEqual([]);
     });
 
+    it('asks for a table, so a probe that finds no keys still has its column', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const spy = jest
+        .spyOn(ds, 'query')
+        .mockImplementation(() => of({ data: [toDataFrame({ fields: [{ name: 'keys', values: [] }] })] }));
+      await expect(ds.fetchUniqueMapKeys('labels', 'db', 'events')).resolves.toEqual([]);
+      expect(spy.mock.calls[0][0].targets[0].format).toBe(1);
+    });
+
     it('uses the mapKeys() function rather than the .keys sub-column so the old analyzer can resolve it', async () => {
       // ClickHouse's old analyzer (the default before 24.3, or with
       // allow_experimental_analyzer=0) cannot resolve `.keys` sub-columns on

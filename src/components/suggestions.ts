@@ -700,6 +700,7 @@ function mapKeyItems(
   // A key such as it's is typed escaped, it\'s, and may still be half typed, as it\.
   const prefix = subscript.prefix.toLowerCase();
   const typed = subscript.typed.toLowerCase();
+  const doubledQuotes = subscript.typed.includes("''");
   return keys
     .filter((key) => key.toLowerCase().startsWith(prefix) || escapeStringContent(key).toLowerCase().startsWith(typed))
     .map((key) => ({
@@ -707,8 +708,9 @@ function mapKeyItems(
       kind: monaco.languages.CompletionItemKind.Field,
       detail: `Key of ${mapColumn.name}`,
       documentation: `Key of ${mapColumn.name} (${mapColumn.type})`,
-      // The key is typed escaped, so it is matched escaped.
-      filterText: escapeStringContent(key),
+      // Monaco matches what is typed after the quote against filterText, so the key is matched in the
+      // escape that is typed: it\'s, or it''s with the quote doubled.
+      filterText: doubledQuotes ? key.replace(/\\/g, '\\\\').replace(/'/g, "''") : escapeStringContent(key),
       insertText: escapeStringContent(key),
       range: keyRange,
     }));

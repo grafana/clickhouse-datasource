@@ -618,11 +618,13 @@ describe('Suggestions for Map keys', () => {
     expect(labels).toContain('$__timeFilter');
   });
 
-  it('matches a key with a quote by its escaped form, also half typed', async () => {
-    for (const typed of ['it\\', "it\\'", "it''"]) {
-      const suggestions = await suggest(`SELECT count() FROM otel.otel_logs WHERE LogAttributes['${typed}`);
-      expect(suggestions.map((s) => [s.label, s.filterText])).toEqual([["it's", "it\\'s"]]);
-    }
+  it.each([
+    ['half typed', 'it\\', "it\\'s"],
+    ['with the quote escaped', "it\\'", "it\\'s"],
+    ['with the quote doubled', "it''", "it''s"],
+  ])('matches a key with a quote %s', async (_label, typed, filterText) => {
+    const suggestions = await suggest(`SELECT count() FROM otel.otel_logs WHERE LogAttributes['${typed}`);
+    expect(suggestions.map((s) => [s.label, s.filterText])).toEqual([["it's", filterText]]);
   });
 
   it('keeps the usual suggestions for a column that is not a Map', async () => {

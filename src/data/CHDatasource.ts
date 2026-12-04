@@ -1647,7 +1647,8 @@ export class Datasource
     // (the default before 24.3) cannot resolve sub-columns on subquery results
     // and fails with UNKNOWN_IDENTIFIER, silently breaking key discovery.
     const rawSql = `SELECT DISTINCT arrayJoin(mapKeys(${escapedColumn})) as keys FROM ${source} LIMIT 1000`;
-    const frame = await this.runQuery({ rawSql });
+    // As a table, an answer without rows still has its column.
+    const frame = await this.runQuery({ rawSql, format: 1 });
     // A failed query returns no fields, while a probe that finds no keys still has its column. A
     // failure rejects, so that a caller that keeps the keys can ask again.
     if (!frame.fields?.length) {
