@@ -506,7 +506,8 @@ func (h *Clickhouse) Settings(ctx context.Context, config backend.DataSourceInst
 }
 
 // MutateQueryData extracts Grafana contextual headers from the request and
-// stores them in the context for ClickHouse query metadata injection.
+// stores them in the context for ClickHouse query metadata injection and
+// alert response shaping.
 func (h *Clickhouse) MutateQueryData(
 	ctx context.Context,
 	req *backend.QueryDataRequest,
@@ -520,6 +521,7 @@ func (h *Clickhouse) MutateQueryData(
 	if gh.DashboardUID != "" || gh.PanelID != "" || gh.RuleUID != "" {
 		ctx = context.WithValue(ctx, grafanaHeadersKey, gh)
 	}
+	ctx = withFromAlert(ctx, req)
 
 	injectGrafanaUserHeader(ctx, req)
 
@@ -727,6 +729,7 @@ func (h *Clickhouse) MutateResponse(ctx context.Context, res data.Frames) (data.
 		}
 	}
 
+	fromAlert := isFromAlert(ctx)
 	for _, frame := range res {
 		if frame.Meta.PreferredVisualization == data.VisTypeLogs {
 			err := mergeOpenTelemetryLabels(frame, logsAttributeColumns, logsAttributeColumnExclusions)
@@ -737,6 +740,9 @@ func (h *Clickhouse) MutateResponse(ctx context.Context, res data.Frames) (data.
 
 		if frame.Meta.PreferredVisualization == data.VisTypeGraph {
 			warnUnsupportedTimeSeriesFields(frame)
+			if fromAlert {
+				labelValueColumns(frame)
+			}
 		}
 
 		if shouldConvertFields(frame.Meta.PreferredVisualization) {
