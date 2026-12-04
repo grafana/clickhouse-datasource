@@ -1,4 +1,10 @@
-import { scanTopLevelSelect, SelectShapeProblem, unquoteIdentifier } from './spans';
+import {
+  aliasedSelectItems,
+  fromClauseTarget,
+  scanTopLevelSelect,
+  SelectShapeProblem,
+  unquoteIdentifier,
+} from './spans';
 
 /** Returns the scanned select, failing loudly when the scan declined. */
 const scanOk = (sql: string) => {
@@ -783,15 +789,19 @@ describe('FROM target grammar', () => {
     }
   );
 
-  it.each([
-    'SELECT * FROM t OFFSET 5',
-    'SELECT * FROM t FORMAT JSON',
-    'SELECT * FROM t AS x',
-    'SELECT * FROM t x',
-    'SELECT * FROM t FINAL',
-  ])('still reports the target for %s', (sql) => {
-    expect(scanOk(sql).from).toEqual({ table: 't' });
-  });
+  it.each(['SELECT * FROM t OFFSET 5', 'SELECT * FROM t FORMAT JSON', 'SELECT * FROM t FINAL'])(
+    'still reports the target for %s',
+    (sql) => {
+      expect(scanOk(sql).from).toEqual({ table: 't' });
+    }
+  );
+
+  it.each(['SELECT * FROM t AS x', 'SELECT * FROM t x', 'SELECT * FROM t AS `x` FINAL'])(
+    'reports the target with its alias for %s',
+    (sql) => {
+      expect(scanOk(sql).from).toEqual({ table: 't', alias: 'x' });
+    }
+  );
 
   it('does not report a CTE that shadows a table name as that table', () => {
     expect(scanOk('WITH otel_logs AS (SELECT 1 AS x) SELECT * FROM otel_logs').from).toBeUndefined();
@@ -827,5 +837,53 @@ describe('identifiers we cannot reproduce', () => {
 
   it('reports no names for an alias it cannot reproduce', () => {
     expect(scanOk('SELECT Timestamp AS "a\\"b" FROM t').items).toEqual([{}]);
+  });
+});
+
+describe('fromClauseTarget', () => {
+  const target = (sql: string) => fromClauseTarget(sql, sql.search(/\bFROM\b/));
+
+  it.each([
+    ['SELECT a FROM t WHERE b = 1', { table: 't' }],
+    ['SELECT a FROM db.t AS x PREWHERE b = 1', { database: 'db', table: 't', alias: 'x' }],
+    ['SELECT a FROM t x SETTINGS max_threads = 1', { table: 't', alias: 'x' }],
+    ['SELECT a FROM t SAMPLE 0.1 WHERE b = 1', { table: 't' }],
+    ['SELECT a FROM t AS x FINAL SAMPLE 1/10 OFFSET 1/2', { table: 't', alias: 'x' }],
+  ])('reads the table of %s', (sql, expected) => {
+    expect(target(sql)).toEqual(expected);
+  });
+
+  it.each([
+    'SELECT a FROM t, u',
+    'SELECT a FROM t x, u y WHERE x.id = y.id',
+    'SELECT a FROM t JOIN u ON t.id = u.id',
+    'SELECT a FROM t ARRAY JOIN arr AS e',
+    'SELECT a FROM (SELECT a FROM t)',
+  ])('reads no single table from %s', (sql) => {
+    expect(target(sql)).toBeUndefined();
+  });
+});
+
+it('still reports no FROM target to logs volume for a sampled table', () => {
+  expect(scanTopLevelSelect('SELECT Timestamp, Body FROM otel_logs SAMPLE 0.1').ok).toBe(true);
+  expect(scanOk('SELECT Timestamp, Body FROM otel_logs SAMPLE 0.1').from).toBeUndefined();
+});
+
+describe('aliasedSelectItems', () => {
+  const items = (list: string) =>
+    aliasedSelectItems(list, 0, list.length).map((item) => [item.alias, item.expression.map((t) => t.text).join(' ')]);
+
+  it('splits the list as selectListItems does and keeps the tokens before AS', () => {
+    expect(
+      items('DISTINCT lower(SeverityText) AS level, ServiceName, CAST(x AS String) AS s, count() AS first')
+    ).toEqual([
+      ['level', 'lower ( SeverityText )'],
+      ['s', 'CAST ( x AS String )'],
+      ['first', 'count ( )'],
+    ]);
+  });
+
+  it('leaves out comments, and an item whose alias is not a name', () => {
+    expect(items('SeverityText /* the level */ AS level, a AS (b), c AS')).toEqual([['level', 'SeverityText']]);
   });
 });
