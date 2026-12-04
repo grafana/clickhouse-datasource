@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { QueryWithAssistantButton } from '@grafana/assistant';
 import { CoreApp, QueryEditorProps } from '@grafana/data';
+import { config } from '@grafana/runtime';
 import { Datasource } from 'data/CHDatasource';
 import { EditorTypeSwitcher } from 'components/queryBuilder/EditorTypeSwitcher';
 import { styles } from 'styles';
@@ -22,6 +24,8 @@ import {
 } from 'components/queryBuilder/compactQueryDefaults';
 
 export type CHQueryEditorProps = QueryEditorProps<Datasource, CHQuery, CHConfig>;
+
+const ASSISTANT_APPS: Array<CoreApp | undefined> = [CoreApp.Explore, CoreApp.Dashboard, CoreApp.PanelEditor];
 
 /**
  * Grafana core injects a one-shot top-level `query` field into the pane query when a span
@@ -54,7 +58,7 @@ export const CHQueryEditor = (props: CHQueryEditorProps) => {
 };
 
 const CHQueryEditorContent = (props: CHQueryEditorProps) => {
-  const { datasource, query: savedQuery, onChange, onRunQuery } = props;
+  const { datasource, query: savedQuery, onChange, onRunQuery, app } = props;
   // Fold a span-link injected trace id into the builder options before rendering, so the
   // editor shows the linked trace and the first propagated change keeps targeting it once
   // removeSpanLinkQueryField drops the one-shot field.
@@ -74,6 +78,15 @@ const CHQueryEditorContent = (props: CHQueryEditorProps) => {
     <>
       <InlineFieldRow className={styles.QueryEditor.queryType}>
         <EditorTypeSwitcher {...props} query={query} onChange={handleChange} datasource={datasource} />
+        {config.featureToggles.queryWithAssistant && ASSISTANT_APPS.includes(app) && (
+          <QueryWithAssistantButton
+            currentQuery={query}
+            queries={[query]}
+            dataSourceInstanceSettings={datasource.settings}
+            datasourceApi={null}
+            app={app}
+          />
+        )}
         <Button onClick={() => onRunQuery()}>Run Query</Button>
       </InlineFieldRow>
       <CHEditorByType {...props} query={query} onChange={handleChange} />
