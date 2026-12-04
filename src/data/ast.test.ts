@@ -395,6 +395,9 @@ describe('getSelectAliases', () => {
       ['no CAST type', 'SELECT CAST(SeverityNumber AS Nullable(String)) AS level FROM t', [['SeverityNumber']]],
       ['no :: type', 'SELECT SeverityNumber::Nullable(String) AS level FROM t', [['SeverityNumber']]],
       ['no INTERVAL unit', 'SELECT toStartOfInterval(Timestamp, INTERVAL 5 MINUTE) AS level FROM t', [['Timestamp']]],
+      ['no EXTRACT unit or FROM', 'SELECT EXTRACT(HOUR FROM Timestamp) AS level FROM t', [['Timestamp']]],
+      ['no keywords of trim', "SELECT trim(BOTH ' ' FROM ServiceName) AS level FROM t", [['ServiceName']]],
+      ['no keywords of substring', 'SELECT substring(Body FROM 1 FOR 5) AS level FROM t', [['Body']]],
       ['no literal words', 'SELECT if(isNull(x), NULL, x > inf OR TRUE) AS level FROM t', [['x'], ['x']]],
     ])('reads %s', (_label, sql, names) => {
       expect(alias(sql, 'level')?.names).toEqual(names);

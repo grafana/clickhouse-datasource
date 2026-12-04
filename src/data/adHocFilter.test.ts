@@ -1101,6 +1101,31 @@ describe('AdHocManager', () => {
       });
     });
 
+    it.each([
+      [
+        'a sampled table',
+        'SELECT upper(SeverityText) AS level, Body FROM otel.otel_logs SAMPLE 0.1',
+        level,
+        " (upper(SeverityText)) = \\'info\\' ",
+      ],
+      [
+        'EXTRACT',
+        'SELECT EXTRACT(HOUR FROM Timestamp) AS hr FROM otel.otel_logs',
+        { key: 'hr', operator: '=', value: '10' } as AdHocVariableFilter,
+        " (EXTRACT(HOUR FROM Timestamp)) = \\'10\\' ",
+      ],
+      [
+        'trim',
+        "SELECT trim(BOTH ' ' FROM ServiceName) AS svc FROM otel.otel_logs",
+        { key: 'svc', operator: '=', value: 'cart' } as AdHocVariableFilter,
+        " (trim(BOTH \\' \\' FROM ServiceName)) = \\'cart\\' ",
+      ],
+    ])('filters through an alias over %s', (_label, sql, filter, condition) => {
+      expect(withColumns().apply(sql, [filter])).toContain(
+        `additional_table_filters={'otel.otel_logs' : '${condition}'}`
+      );
+    });
+
     describe('an alias that hides a column of the same name', () => {
       const SHORT_SERVICE = 'SELECT substring(ServiceName, 1, 2) AS ServiceName, Body FROM otel.otel_logs';
       const ca = { key: 'ServiceName', operator: '=', value: 'ca' } as AdHocVariableFilter;

@@ -2206,8 +2206,9 @@ export class Datasource
 
   // Adds a notice to the frames of each query that leaves ad-hoc filters out, so
   // a panel that shows data without a filter says so, and one for filters that
-  // test something other than the column their key names. Grafana shows them in
-  // the panel header and in the query editor row.
+  // may test something other than what the panel shows: an alias that hides the
+  // column of its key, or that column when the alias can't be used. Grafana shows
+  // them in the panel header and in the query editor row.
   private addAdHocFilterNotices(request: DataQueryRequest<CHQuery>, response: DataQueryResponse) {
     const filters = request.filters ?? [];
     if (filters.length === 0) {

@@ -200,8 +200,27 @@ function parseFromTarget(topLevel: DepthToken[], fromIndex: number, withNames: S
  * join or a subquery has none.
  */
 export function fromClauseTarget(sql: string, begin: number): FromTarget | undefined {
-  const topLevel = lexWithDepth(sql.substring(begin)).filter((entry) => entry.depth === 0);
+  const topLevel = withoutSample(lexWithDepth(sql.substring(begin)).filter((entry) => entry.depth === 0));
   return topLevel[0]?.token.matchKeyword('FROM') ? parseFromTarget(topLevel, 0, new Set()) : undefined;
+}
+
+// A SAMPLE clause after the table, as in `SAMPLE 0.1` or `SAMPLE 1/10 OFFSET 1/2`, reads part of the same
+// table. It is dropped here only: scanTopLevelSelect keeps refusing it.
+function withoutSample(topLevel: DepthToken[]): DepthToken[] {
+  const sample = topLevel.findIndex((entry) => entry.token.matchKeyword('SAMPLE'));
+  if (sample < 0) {
+    return topLevel;
+  }
+  let end = sample + 1;
+  while (
+    end < topLevel.length &&
+    (topLevel[end].token.type === TokenType.Number ||
+      topLevel[end].token.type === TokenType.Slash ||
+      topLevel[end].token.matchKeyword('OFFSET'))
+  ) {
+    end++;
+  }
+  return [...topLevel.slice(0, sample), ...topLevel.slice(end)];
 }
 
 function isIdentifier(token: Token): boolean {

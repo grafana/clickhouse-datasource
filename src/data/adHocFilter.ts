@@ -13,7 +13,10 @@ const DEFAULT_MAP_COLUMNS: ReadonlySet<string> = new Set(['ResourceAttributes', 
 export interface FilterApplicability {
   applies: boolean;
   reason?: string;
-  /** For a filter that applies, a note when it doesn't test the column its key names. */
+  /**
+   * For a filter that applies, a note on what it tests when the panel may show something else: the
+   * expression of an alias that hides the column of its key, or that column when the alias can't be used.
+   */
   note?: string;
 }
 
@@ -49,8 +52,9 @@ export function leftOutFiltersNotice(
 }
 
 /**
- * The notice for a query that tests some of `adHocFilters` through an alias that hides a column
- * of the same name, with one sentence per filter, or undefined when there is none.
+ * The notice for a query where some of `adHocFilters` test something other than what the panel
+ * may show: the expression of an alias that hides the column of the same name, or that column when
+ * the alias can't be used. One sentence per filter, or undefined when there is none.
  */
 export function aliasFilterNotice(
   adHocFilters: AdHocVariableFilter[],

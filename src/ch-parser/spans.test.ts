@@ -847,6 +847,8 @@ describe('fromClauseTarget', () => {
     ['SELECT a FROM t WHERE b = 1', { table: 't' }],
     ['SELECT a FROM db.t AS x PREWHERE b = 1', { database: 'db', table: 't', alias: 'x' }],
     ['SELECT a FROM t x SETTINGS max_threads = 1', { table: 't', alias: 'x' }],
+    ['SELECT a FROM t SAMPLE 0.1 WHERE b = 1', { table: 't' }],
+    ['SELECT a FROM t AS x FINAL SAMPLE 1/10 OFFSET 1/2', { table: 't', alias: 'x' }],
   ])('reads the table of %s', (sql, expected) => {
     expect(target(sql)).toEqual(expected);
   });
@@ -860,6 +862,11 @@ describe('fromClauseTarget', () => {
   ])('reads no single table from %s', (sql) => {
     expect(target(sql)).toBeUndefined();
   });
+});
+
+it('still reports no FROM target to logs volume for a sampled table', () => {
+  expect(scanTopLevelSelect('SELECT Timestamp, Body FROM otel_logs SAMPLE 0.1').ok).toBe(true);
+  expect(scanOk('SELECT Timestamp, Body FROM otel_logs SAMPLE 0.1').from).toBeUndefined();
 });
 
 describe('aliasedSelectItems', () => {

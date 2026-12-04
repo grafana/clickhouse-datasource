@@ -407,9 +407,10 @@ function qualifierLength(tokens: Token[], i: number, target: FromTarget): number
   return qualifies && dotAt(i + 1) && isName(tokens[i + 2]) ? 2 : 0;
 }
 
-// Words that are not names in an expression: operators, literals and the units of INTERVAL.
+// Words that are not names in an expression: operators, literals, the keywords of the SQL-style
+// function forms, as in `trim(BOTH ' ' FROM s)` or `substring(s FROM 1 FOR 2)`, and the units of INTERVAL.
 const NOT_NAMES = new Set(
-  'AND OR NOT IN IS NULL LIKE ILIKE BETWEEN CASE WHEN THEN ELSE END INTERVAL AS DISTINCT ALL EXISTS GLOBAL TRUE FALSE INF NAN'.split(
+  'AND OR NOT IN IS NULL LIKE ILIKE BETWEEN CASE WHEN THEN ELSE END INTERVAL AS DISTINCT ALL EXISTS GLOBAL TRUE FALSE INF NAN FROM FOR BOTH LEADING TRAILING'.split(
     ' '
   )
 );
@@ -454,7 +455,9 @@ function readNames(tokens: Token[], target: FromTarget): string[][] {
       inType[inType.length - 1] ||
       tokens[i - 1]?.type === TokenType.Dot ||
       (token.type === TokenType.BareWord && NOT_NAMES.has(word)) ||
-      (INTERVAL_UNITS.has(word) && tokens[i - 2]?.matchKeyword('INTERVAL'));
+      (INTERVAL_UNITS.has(word) && tokens[i - 2]?.matchKeyword('INTERVAL')) ||
+      // The unit of `EXTRACT(HOUR FROM Timestamp)`.
+      (tokens[i - 1]?.type === TokenType.OpeningRoundBracket && tokens[i - 2]?.matchKeyword('EXTRACT'));
     if (skipped) {
       continue;
     }
