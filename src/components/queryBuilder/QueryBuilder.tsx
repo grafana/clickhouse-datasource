@@ -14,6 +14,7 @@ import { LogsQueryBuilder } from './views/LogsQueryBuilder';
 import { TimeSeriesQueryBuilder } from './views/TimeSeriesQueryBuilder';
 import { TableQueryBuilder } from './views/TableQueryBuilder';
 import { NoLogColumnsNotice, hasNoLogColumns } from './NoLogColumnsNotice';
+import { SignalDefaultsNotice, queryTypeLabels } from './SignalDefaultsNotice';
 import { SqlPreview } from './SqlPreview';
 import { DatabaseTableSelect } from 'components/queryBuilder/DatabaseTableSelect';
 import { QueryTypeSwitcher } from 'components/queryBuilder/QueryTypeSwitcher';
@@ -38,6 +39,7 @@ import allLabels from 'labels';
 import {
   buildCompactQueryDefaults,
   convertCarriedOverQuery,
+  convertToSignalDefaults,
   isCompactQueryTypeMismatch,
   isMetricsEditorQuery,
   isSameQueryOptions,
@@ -130,13 +132,21 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
     );
   }
 
+  // Switching data sources in Explore keeps the query when both data sources use this plugin, so a
+  // query built for another data source lands here. Explore queries are not saved, so the compact
+  // editors convert it for this data source instead of showing it as it is.
+  const isCarriedOver = Boolean(
+    singleTableMode && signalType && shouldConvertCarriedOverQuery(builderOptions, datasource, signalType, app)
+  );
+
   // Metrics use their own editor: a metric picker over all metric tables instead of one table's
   // columns. Classic queries authored before the switch to the metrics signal stay in the classic
   // builder, like logs and traces queries do. A metrics query always opens in the metrics editor,
   // also on a data source in classic mode (carried over in Explore, or after a mode change), since
-  // the classic builder cannot edit what its SQL does.
+  // the classic builder cannot edit what its SQL does. So does a logs or traces query carried over
+  // in Explore: its options cannot be edited as a metric.
   const isMetricsSource = singleTableMode && signalType === 'metrics';
-  if (builderOptions.metric || (isMetricsSource && isMetricsEditorQuery(builderOptions))) {
+  if (builderOptions.metric || (isMetricsSource && (isMetricsEditorQuery(builderOptions) || isCarriedOver))) {
     return (
       <MetricsQueryEditor
         app={app}
@@ -144,6 +154,7 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
         builderOptions={builderOptions}
         builderOptionsDispatch={builderOptionsDispatch}
         generatedSql={generatedSql}
+        isCarriedOver={isCarriedOver}
         range={range}
         minInterval={minInterval}
         onQueryChange={onQueryChange}
@@ -155,11 +166,6 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
   }
 
   if (singleTableMode && signalType && signalType !== 'metrics') {
-    // Switching data sources in Explore keeps the query when both use this plugin, so a query
-    // built for another data source lands here. Explore queries are not saved, so convert it
-    // for this data source instead of showing it in the classic builder.
-    const isCarriedOver = shouldConvertCarriedOverQuery(builderOptions, datasource, signalType, app);
-
     // An authored query whose type does not match the datasource signal falls through to
     // the classic builder, so switching a datasource to single-table mode never silently
     // replaces the saved options of pre-existing queries.
@@ -187,8 +193,42 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
     }
   }
 
+  /**
+   * Outside Explore, a query whose type does not match the signal may be a saved query or one
+   * carried over from another data source (Grafana keeps the query when both data sources use this
+   * plugin), which cannot be told apart. The classic builder shows it as it is, and this offers to
+   * replace it with the configured defaults, the way Explore converts a carried-over query.
+   */
+  const offerSignalDefaults = Boolean(
+    singleTableMode && signalType && isCompactQueryTypeMismatch(builderOptions, signalType)
+  );
+  const useSignalDefaults = () => {
+    if (!signalType || !offerSignalDefaults) {
+      return;
+    }
+    convertToSignalDefaults(datasource, signalType, builderOptions).then(
+      (next) => {
+        builderOptionsDispatch(setAllOptions(next));
+        onQueryChange?.(next);
+        // Grafana ran the previous query when the data source changed, so the results belong to
+        // the other data source's table. Run the converted query for this one.
+        onRunQuery?.();
+      },
+      (ex: unknown) => console.error(ex)
+    );
+  };
+
+  const noticeLabels = allLabels.components.signalDefaultsNotice;
+
   return (
     <div data-testid="query-editor-section-builder">
+      {offerSignalDefaults && (
+        <SignalDefaultsNotice
+          title={noticeLabels.title(signalType!)}
+          text={noticeLabels.text(queryTypeLabels[builderOptions.queryType], signalType!)}
+          onUseDefaults={useSignalDefaults}
+        />
+      )}
       <InlineFieldRow className={styles.QueryEditor.queryType}>
         <DatabaseTableSelect
           datasource={datasource}
