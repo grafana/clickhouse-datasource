@@ -413,7 +413,7 @@
       "id": "jsonData_validateSql",
       "key": "validateSql",
       "label": "Validate SQL",
-      "description": "Validate SQL in the editor.",
+      "description": "When enabled, the SQL editor marks syntax errors and unknown columns, functions and tables while you edit a query, before it runs. After a pause in typing, the editor asks ClickHouse to explain the query (EXPLAIN QUERY TREE, or EXPLAIN AST for a query with a scalar subquery, a table function, a dictionary function or file()), which reads no data. Dashboards run their queries as before.",
       "valueType": "boolean",
       "target": "jsonData",
       "defaultValue": false,
