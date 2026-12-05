@@ -12,14 +12,10 @@ import { isCollectionColumnType, isDateTimeColumn } from './views/columnNameHeur
 // one long row that fills the builder edge to edge (and clips when many columns are selected, for
 // example logs with "Include all columns" on). The dropdown menu still lists every column. The
 // builder's column width is driven by its widest row, so a bounded value list also keeps the whole
-// builder from stretching to fit a long column list.
+// builder from stretching to fit a long column list. MultiSelect wraps its values by default, so
+// bounding this wrapper is enough; no style reaches into the select's internal class names.
 const wrappedColumnValues = css`
-  & [class*='grafana-select-value-container'] {
-    max-width: 760px;
-    height: auto;
-    overflow: visible;
-    flex-wrap: wrap;
-  }
+  max-width: 760px;
 `;
 
 interface ColumnsEditorProps {
