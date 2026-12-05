@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react';
+import { selectors as grafanaSelectors } from '@grafana/e2e-selectors';
 import { ColumnsEditor } from './ColumnsEditor';
 import { TableColumn, SelectedColumn } from 'types/queryBuilder';
 import { selectors } from 'selectors';
@@ -91,6 +92,21 @@ describe('ColumnsEditor', () => {
     fireEvent.keyDown(multiSelect, { key: 'Esc' });
     expect(result.queryAllByText('dummy').length).toBe(0); // is popup closed
     expect(onSelectedColumnsChange).toHaveBeenCalledTimes(0);
+  });
+
+  // The width cap used to target a @grafana/ui internal class name, which a Grafana release could
+  // rename without any test failing (#2171).
+  it('should cap the chips on its own wrapper and leave the wrapping to MultiSelect', () => {
+    const result = render(
+      <ColumnsEditor allColumns={allColumns} selectedColumns={selectedColumns} onSelectedColumnsChange={() => {}} />
+    );
+
+    const wrapper = result.getByTestId(selectors.components.QueryBuilder.ColumnsEditor.multiSelectWrapper);
+    expect(wrapper).toHaveStyle({ maxWidth: '760px' });
+
+    // Grafana's MultiSelect wraps its values unless noMultiValueWrap is set. This checks the
+    // @grafana/ui version the tests run against; the E2E spec checks the Grafana versions users run.
+    expect(result.getByTestId(grafanaSelectors.components.MultiSelect.container)).toHaveStyle({ flexWrap: 'wrap' });
   });
 
   describe('Add all columns', () => {
