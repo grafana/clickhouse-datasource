@@ -33,6 +33,9 @@ func (c nativeResponseCheck) RoundTrip(req *http.Request) (*http.Response, error
 		_ = resp.Body.Close()
 		return nil, &responseFormatError{format: format}
 	}
+	if attempt, _ := req.Context().Value(httpQueryStatsKey{}).(*queryAttemptStats); attempt != nil {
+		attempt.setHTTPQueryID(resp.Header.Get("X-ClickHouse-Query-Id"))
+	}
 	return resp, nil
 }
 
