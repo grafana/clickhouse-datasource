@@ -22,13 +22,13 @@ describe('Switch', () => {
   //   expect(checkbox).toBeInTheDocument();
 
   //   fireEvent.click(checkbox);
-  //   expect(onChange).toBeCalledTimes(1);
-  //   expect(onChange).toBeCalledWith(true);
+  //   expect(onChange).toHaveBeenCalledTimes(1);
+  //   expect(onChange).toHaveBeenCalledWith(true);
 
   //   result.rerender(<Switch value={true} onChange={onChange} label={label} tooltip={tooltip} />);
 
   //   fireEvent.click(checkbox);
-  //   expect(onChange).toBeCalledTimes(2);
-  //   expect(onChange).toBeCalledWith(false);
+  //   expect(onChange).toHaveBeenCalledTimes(2);
+  //   expect(onChange).toHaveBeenCalledWith(false);
   // });
 });
