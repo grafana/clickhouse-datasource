@@ -305,6 +305,19 @@ describe('single-table location', () => {
         isSameQueryOptions(withDatasourceUid(compactTracesOptions, 'this-ds'), { ...compactTracesOptions, limit: 5 })
       ).toBe(false);
     });
+
+    it('compares options as Grafana stores them, without the keys that hold undefined', () => {
+      const built: QueryBuilderOptions = {
+        ...compactTracesOptions,
+        columns: [{ name: 'Timestamp', type: undefined, hint: ColumnHint.Time }],
+        meta: { otelEnabled: false, otelVersion: undefined },
+      };
+      const handedBack: QueryBuilderOptions = JSON.parse(JSON.stringify(withDatasourceUid(built, 'this-ds')));
+
+      expect(handedBack.meta).not.toHaveProperty('otelVersion');
+      expect(isSameQueryOptions(handedBack, built)).toBe(true);
+      expect(isSameQueryOptions({ ...handedBack, limit: 5 }, built)).toBe(false);
+    });
   });
 });
 

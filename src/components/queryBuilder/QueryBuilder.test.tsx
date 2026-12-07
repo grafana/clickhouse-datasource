@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getCompactFilterColumns, QueryBuilder } from './QueryBuilder';
 import { getDefaultCompactMode } from './CompactModeBar';
+import { buildCompactQueryDefaults, withDatasourceUid } from './compactQueryDefaults';
 import { Datasource } from 'data/CHDatasource';
 import { generateSql } from 'data/sqlGenerator';
 import {
@@ -437,25 +438,176 @@ describe('QueryBuilder', () => {
 
   // Drive the REAL reducer (not a jest.fn dispatch) through CompactQueryEditor so the test observes
   // the composed column set after every hook has run, and can catch a duplicate projection.
-  const renderCompactWithRealReducer = (datasource: Datasource): (() => QueryBuilderOptions) => {
-    let latest: QueryBuilderOptions = defaultCHBuilderQuery.builderOptions;
+  const renderCompactWithRealReducer = (
+    datasource: Datasource,
+    handlers: {
+      onQueryChange?: jest.Mock;
+      onRunQuery?: jest.Mock;
+      app?: CoreApp;
+      initialOptions?: QueryBuilderOptions;
+    } = {}
+  ): (() => QueryBuilderOptions) => {
+    const initialOptions = handlers.initialOptions ?? defaultCHBuilderQuery.builderOptions;
+    let latest: QueryBuilderOptions = initialOptions;
     const Harness = () => {
-      const [builderOptions, builderOptionsDispatch] = useBuilderOptionsState(defaultCHBuilderQuery.builderOptions);
+      const [builderOptions, builderOptionsDispatch] = useBuilderOptionsState(initialOptions);
       latest = builderOptions;
       return (
         <QueryBuilder
-          app={CoreApp.PanelEditor}
+          app={handlers.app ?? CoreApp.PanelEditor}
           builderOptions={builderOptions}
           builderOptionsDispatch={builderOptionsDispatch}
           datasource={datasource}
           generatedSql=""
-          onQueryChange={jest.fn()}
+          onQueryChange={handlers.onQueryChange ?? jest.fn()}
+          onRunQuery={handlers.onRunQuery}
         />
       );
     };
     render(<Harness />);
     return () => latest;
   };
+
+  describe('running the compact logs defaults once the table columns arrive', () => {
+    const compactLogsDs = (overrides: Partial<Record<keyof Datasource, unknown>>) =>
+      ({
+        ...mockDs,
+        uid: 'compact-logs',
+        getSignalType: jest.fn(() => 'logs'),
+        getConfigMode: jest.fn(() => 'single-table'),
+        isSingleTableMode: jest.fn(() => true),
+        getDefaultLogsDatabase: jest.fn(() => 'otel'),
+        getDefaultLogsTable: jest.fn(() => 'otel_logs'),
+        shouldSelectLogContextColumns: jest.fn(() => false),
+        getLogContextColumnNames: jest.fn(() => []),
+        getAdditionalLogColumns: jest.fn(() => []),
+        getLogAttributeColumns: jest.fn(() => []),
+        ...overrides,
+      }) as unknown as Datasource;
+    const olderOtelColumns = [
+      { name: 'Timestamp', type: 'DateTime64(9)', picklistValues: [] },
+      { name: 'TimestampTime', type: 'DateTime', picklistValues: [] },
+      { name: 'Body', type: 'String', picklistValues: [] },
+    ];
+
+    it('runs again when the "auto (latest)" OTel schema resolves to an older table', async () => {
+      const onRunQuery = jest.fn();
+      const datasource = compactLogsDs({
+        // The static latest schema filters on Timestamp; this table is the older one, with TimestampTime.
+        getDefaultLogsColumns: jest.fn(
+          () =>
+            new Map([
+              [ColumnHint.Time, 'Timestamp'],
+              [ColumnHint.LogMessage, 'Body'],
+            ])
+        ),
+        getLogsOtelVersion: jest.fn(() => 'latest'),
+        fetchColumns: jest.fn(() => Promise.resolve(olderOtelColumns)),
+      });
+
+      const getOptions = renderCompactWithRealReducer(datasource, { app: CoreApp.Explore, onRunQuery });
+
+      await waitFor(() => expect(onRunQuery).toHaveBeenCalledTimes(1));
+      expect(generateSql(getOptions())).toContain('TimestampTime >= $__fromTime');
+    });
+
+    it('runs again when the columns fill the roles of a non-OTel table', async () => {
+      const onRunQuery = jest.fn();
+      const datasource = compactLogsDs({
+        getDefaultLogsColumns: jest.fn(() => new Map()),
+        getLogsOtelVersion: jest.fn(() => undefined),
+        // An attribute column alone is projected before the schema loads, without a time column.
+        getLogAttributeColumns: jest.fn(() => ['JsonBody']),
+        fetchColumns: jest.fn(() =>
+          Promise.resolve([
+            { name: 'Timestamp', type: 'DateTime64(9)', picklistValues: [] },
+            { name: 'Body', type: 'String', picklistValues: [] },
+            { name: 'SeverityText', type: 'LowCardinality(String)', picklistValues: [] },
+            { name: 'JsonBody', type: 'JSON', picklistValues: [] },
+          ])
+        ),
+      });
+
+      const getOptions = renderCompactWithRealReducer(datasource, { app: CoreApp.Explore, onRunQuery });
+
+      await waitFor(() => expect(onRunQuery).toHaveBeenCalledTimes(1));
+      const sql = generateSql(getOptions());
+      expect(sql).toContain('Timestamp as "timestamp"');
+      expect(sql).toContain('JsonBody');
+    });
+
+    it('runs again for defaults that Explore stored and handed back before the columns arrived', async () => {
+      // Grafana keeps the query as JSON, so the defaults it hands back have lost the keys that hold
+      // undefined (here meta.otelVersion). They must still count as the defaults being initialized.
+      const onRunQuery = jest.fn();
+      const datasource = compactLogsDs({
+        getDefaultLogsColumns: jest.fn(() => new Map()),
+        getLogsOtelVersion: jest.fn(() => undefined),
+        getLogAttributeColumns: jest.fn(() => ['JsonBody']),
+        fetchColumns: jest.fn(() =>
+          Promise.resolve([
+            { name: 'Timestamp', type: 'DateTime64(9)', picklistValues: [] },
+            { name: 'Body', type: 'String', picklistValues: [] },
+            { name: 'JsonBody', type: 'JSON', picklistValues: [] },
+          ])
+        ),
+      });
+      const handedBack: QueryBuilderOptions = JSON.parse(
+        JSON.stringify(withDatasourceUid(buildCompactQueryDefaults(datasource, 'logs'), 'compact-logs'))
+      );
+
+      const getOptions = renderCompactWithRealReducer(datasource, {
+        app: CoreApp.Explore,
+        onRunQuery,
+        initialOptions: handedBack,
+      });
+
+      await waitFor(() => expect(onRunQuery).toHaveBeenCalledTimes(1));
+      expect(generateSql(getOptions())).toContain('Timestamp as "timestamp"');
+    });
+
+    it('does not run again when the columns leave the query unchanged', async () => {
+      const onRunQuery = jest.fn();
+      const datasource = compactLogsDs({
+        // A pinned schema version does not depend on the table's columns.
+        getDefaultLogsColumns: jest.fn(
+          () =>
+            new Map([
+              [ColumnHint.Time, 'Timestamp'],
+              [ColumnHint.FilterTime, 'TimestampTime'],
+              [ColumnHint.LogMessage, 'Body'],
+            ])
+        ),
+        getLogsOtelVersion: jest.fn(() => '1.29.0'),
+        fetchColumns: jest.fn(() => Promise.resolve(olderOtelColumns)),
+      });
+
+      renderCompactWithRealReducer(datasource, { app: CoreApp.Explore, onRunQuery });
+
+      await waitFor(() => expect(datasource.fetchColumns).toHaveBeenCalled());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(onRunQuery).not.toHaveBeenCalled();
+    });
+
+    it('does not run again when the table columns cannot be fetched', async () => {
+      const onRunQuery = jest.fn();
+      const datasource = compactLogsDs({
+        getDefaultLogsColumns: jest.fn(() => new Map([[ColumnHint.Time, 'Timestamp']])),
+        getLogsOtelVersion: jest.fn(() => 'latest'),
+        fetchColumns: jest.fn(() => Promise.resolve([])),
+      });
+
+      renderCompactWithRealReducer(datasource, { app: CoreApp.Explore, onRunQuery });
+
+      await waitFor(() => expect(datasource.fetchColumns).toHaveBeenCalled());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(onRunQuery).not.toHaveBeenCalled();
+    });
+  });
 
   it('emits no runnable query for a non-OTel compact logs table before its schema loads', async () => {
     // Cold-load transient: fetchColumns has not returned, so no time/message/scalar column can be

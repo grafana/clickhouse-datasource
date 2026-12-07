@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Datasource } from 'data/CHDatasource';
 import {
   Filter,
@@ -46,7 +46,7 @@ import {
   withDatasourceUid,
 } from './compactQueryDefaults';
 import { useDefaultLogColumnsByName, useDefaultTimeColumn } from './views/logsQueryBuilderHooks';
-import { getColumnByHint } from 'data/sqlGenerator';
+import { generateSql, getColumnByHint } from 'data/sqlGenerator';
 import { SignalType } from 'types/config';
 import useColumns from 'hooks/useColumns';
 import { sourceKey } from 'hooks/useFitQueryToTable';
@@ -348,6 +348,47 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
     };
   }, [builderOptions, builderOptionsDispatch, datasource, isCarriedOver, signalType, targetDatabase, targetTable]);
 
+  // Explore runs the defaults built before the table's columns arrive, and those cannot use the
+  // columns yet: the "auto (latest)" OTel schema falls back to the newest one, which filters on
+  // the wrong time column of an older table, and a non-OTel table has no Time, Message or Level
+  // column until the name heuristics below fill them. The SQL of that early query is kept while
+  // the columns are missing. When the column-based defaults change the query, it runs again once
+  // they are applied; otherwise the results stay those of the early query, or none when it had
+  // no SQL, until the user runs it.
+  const sqlBeforeColumns = useRef<string>();
+  const rerunUnlessSql = useRef<string>();
+  // Declared before the Effects that dispatch the column-based defaults, so it reads builderOptions
+  // in the render after they are applied, never in the commit that dispatches them.
+  useEffect(() => {
+    const sqlBefore = rerunUnlessSql.current;
+    if (sqlBefore === undefined) {
+      return;
+    }
+    rerunUnlessSql.current = undefined;
+    if (generateSql(builderOptions) !== sqlBefore) {
+      onQueryChangeRef.current?.(builderOptions);
+      onRunQueryRef.current?.();
+    }
+  }, [builderOptions]);
+  useEffect(() => {
+    if (!needsInitialization || isCarriedOver) {
+      sqlBeforeColumns.current = undefined;
+    } else if (tableColumnNames.length === 0) {
+      sqlBeforeColumns.current = generateSql(builderOptions);
+    }
+  }, [builderOptions, isCarriedOver, needsInitialization, tableColumnNames.length]);
+  // The name heuristics below fill roles only once the columns are known, so a fill made while the
+  // early query's SQL is kept is one of the column-based defaults.
+  const dispatchColumnDefaults = useCallback(
+    (action: BuilderOptionsReducerAction) => {
+      if (sqlBeforeColumns.current !== undefined) {
+        rerunUnlessSql.current = sqlBeforeColumns.current;
+      }
+      builderOptionsDispatch(action);
+    },
+    [builderOptionsDispatch]
+  );
+
   useEffect(() => {
     if (!needsInitialization || isCarriedOver) {
       return;
@@ -371,6 +412,9 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
       const nextOptions = owner ? withDatasourceUid(defaults, owner) : defaults;
       builderOptionsDispatch(setAllOptions(nextOptions));
       onQueryChangeRef.current?.(nextOptions);
+      if (tableColumnNames.length > 0 && sqlBeforeColumns.current !== undefined) {
+        rerunUnlessSql.current = sqlBeforeColumns.current;
+      }
     }
   }, [
     builderOptions,
@@ -406,7 +450,7 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
     activeOptions.table,
     getColumnByHint(activeOptions, ColumnHint.Time),
     activeOptions.meta?.otelEnabled || false,
-    builderOptionsDispatch
+    dispatchColumnDefaults
   );
   useDefaultLogColumnsByName(
     signalType === 'logs' ? allColumns : [],
@@ -415,7 +459,7 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
     getColumnByHint(activeOptions, ColumnHint.LogMessage),
     getColumnByHint(activeOptions, ColumnHint.LogLevel),
     activeOptions.meta?.otelEnabled || false,
-    builderOptionsDispatch
+    dispatchColumnDefaults
   );
   const onActiveOptionsChange = (nextOptions: QueryBuilderOptions, shouldRunQuery = false) => {
     builderOptionsDispatch(setAllOptions(nextOptions));

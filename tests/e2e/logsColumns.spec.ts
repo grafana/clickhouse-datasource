@@ -462,3 +462,71 @@ test.describe('Logs Attribute columns datasource setting', () => {
     expect(String(q?.rawSql ?? '')).toContain("attributes.`user_id`::Nullable(String) = 'u-4'");
   });
 });
+
+// No time or message column configured: the compact view finds both by name once the table's
+// columns arrive. The attribute column makes the query built before that runnable, but it has no
+// time column, so it cannot be the query whose results Explore shows.
+const COLUMNS_BY_NAME_DATASOURCE: TestDataSource = {
+  uid: 'clickhouse-e2e-logs-columns-by-name',
+  name: 'ClickHouse Logs Columns By Name (e2e)',
+  jsonData: {
+    database: 'e2e_test',
+    configMode: 'single-table',
+    signalType: 'logs',
+    logs: {
+      defaultDatabase: 'e2e_test',
+      defaultTable: 'json_events',
+      otelEnabled: false,
+      attributeColumns: ['attributes'],
+    },
+  },
+};
+
+test.describe('Compact logs query built from the table columns', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeAll(async () => {
+    if (isCloudRun) {
+      return;
+    }
+    await deleteTestDataSources([COLUMNS_BY_NAME_DATASOURCE]);
+    await createTestDataSources([COLUMNS_BY_NAME_DATASOURCE]);
+  });
+
+  test.afterAll(async () => {
+    if (isCloudRun) {
+      return;
+    }
+    await deleteTestDataSources([COLUMNS_BY_NAME_DATASOURCE]);
+  });
+
+  test.beforeEach(() => {
+    test.skip(
+      isCloudRun,
+      'Depends on the local e2e_test.json_events fixture (tests/fixtures/seed.sql) loaded via the e2e-data-loader Docker service, which is not available on Cloud.'
+    );
+  });
+
+  test('shows the logs of the query built from the columns without running it by hand', async ({ page }) => {
+    await page.goto(freshExploreUrl(COLUMNS_BY_NAME_DATASOURCE.uid));
+    await expect(page.locator('[data-testid="compact-filter-bar"]')).toBeVisible();
+
+    // No Run query click: the editor runs the query again once the columns fill the time and
+    // message roles.
+    await expect(page.getByText('login succeeded').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('The Logs visualization requires a time field')).toHaveCount(0);
+  });
+});
+
+// Explore as it opens for a data source before anything is typed: the query has no editor type, so
+// the compact view builds its defaults and Explore runs them.
+function freshExploreUrl(datasourceUid: string): string {
+  const panes = JSON.stringify({
+    explore: {
+      datasource: datasourceUid,
+      queries: [{ refId: 'A', datasource: { type: PLUGIN_TYPE, uid: datasourceUid } }],
+      range: { from: FIXTURE_FROM_ISO, to: FIXTURE_TO_ISO },
+    },
+  });
+  return `/explore?orgId=1&schemaVersion=1&panes=${encodeURIComponent(panes)}`;
+}

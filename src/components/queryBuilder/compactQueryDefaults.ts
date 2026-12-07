@@ -115,24 +115,27 @@ export const withDatasourceUid = (options: QueryBuilderOptions, datasourceUid: s
 /**
  * True when two sets of options match apart from the recorded owning data source. Explore records
  * the owner on queries the editor builds, so comparing a query against freshly built defaults must
- * not count it.
+ * not count it. Keys that hold `undefined` count as absent: Grafana stores queries as JSON, so a
+ * query it hands back has lost them while freshly built defaults still carry them (for example
+ * `meta.otelVersion` without OTel, or the `type` of a configured role column).
  */
 export const isSameQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOptions): boolean => {
-  const withoutOwner = (options: QueryBuilderOptions): QueryBuilderOptions => {
-    if (options.meta?.datasourceUid === undefined) {
-      return options;
+  const asStored = (options: QueryBuilderOptions): QueryBuilderOptions => {
+    const stored: QueryBuilderOptions = JSON.parse(JSON.stringify(options));
+    if (stored.meta?.datasourceUid === undefined) {
+      return stored;
     }
-    const { datasourceUid: discardedDatasourceUid, ...meta } = options.meta;
+    const { datasourceUid: discardedDatasourceUid, ...meta } = stored.meta;
     void discardedDatasourceUid;
     // A meta that only held the owner compares like no meta at all.
     if (Object.keys(meta).length === 0) {
-      const { meta: discardedMeta, ...rest } = options;
+      const { meta: discardedMeta, ...rest } = stored;
       void discardedMeta;
       return rest;
     }
-    return { ...options, meta };
+    return { ...stored, meta };
   };
-  return isEqual(withoutOwner(a), withoutOwner(b));
+  return isEqual(asStored(a), asStored(b));
 };
 
 /**
