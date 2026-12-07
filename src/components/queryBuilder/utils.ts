@@ -310,7 +310,11 @@ function getStringFilter(filters: Filter[], i: number, e: ExprString): number {
     filters[i] = { ...filters[i], key: e.value } as Filter;
     return i;
   }
-  const literal = unescapeStringLiteral(e.value);
+  // The generator writes LIKE values as typed, so only unescape the other operators.
+  const isLike = [FilterOperator.Like, FilterOperator.NotLike, FilterOperator.ILike, FilterOperator.NotILike].includes(
+    filters[i].operator
+  );
+  const literal = isLike ? e.value : unescapeStringLiteral(e.value);
   const value = [FilterOperator.In, FilterOperator.NotIn].includes(filters[i].operator) ? [literal] : literal;
   filters[i] = { ...filters[i], value, type: 'string' } as Filter;
   i++;

@@ -445,6 +445,19 @@ describe('getQueryOptionsFromSql', () => {
     }
   );
 
+  it.each([
+    ['LIKE', 'path LIKE', FilterOperator.Like],
+    ['ILIKE', 'path ILIKE', FilterOperator.ILike],
+    ['NOT LIKE', 'NOT ( path LIKE', FilterOperator.NotLike],
+    ['NOT ILIKE', 'path NOT ILIKE', FilterOperator.NotILike],
+  ])('keeps backslashes as typed in a %s filter value', (_name, lhs, operator) => {
+    const close = lhs.startsWith('NOT (') ? ' )' : '';
+    const sql = `SELECT count(id) FROM "db"."foo" WHERE ( ${lhs} '%C:\\\\temp%'${close} )`;
+    const filter = getQueryOptionsFromSql(sql).filters?.[0] as StringFilter;
+    expect(filter.operator).toBe(operator);
+    expect(filter.value).toBe('%C:\\\\temp%');
+  });
+
   testCondition(
     'handles aggregation with a NOT IN filter',
     `SELECT count(id) FROM "db"."foo" WHERE ( stagename NOT IN ('Deal Won', 'Deal Lost') )`,
