@@ -154,7 +154,7 @@ func LoadSettings(ctx context.Context, config backend.DataSourceInstanceSettings
 
 	if jsonData["port"] != nil {
 		if port, ok := jsonData["port"].(string); ok {
-			settings.Port, err = strconv.ParseInt(port, 0, 64)
+			settings.Port, err = strconv.ParseInt(strings.TrimSpace(port), 10, 64)
 			if err != nil {
 				return settings, backend.DownstreamError(fmt.Errorf("could not parse port value: %w", err))
 			}
