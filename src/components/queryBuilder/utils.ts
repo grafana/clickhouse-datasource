@@ -169,7 +169,7 @@ export function getQueryOptionsFromSql(
       }
       return gb.name;
     })
-    .filter((x) => x !== '' && x !== trendTime);
+    .filter((x) => x !== '' && unescapeAlias(x) !== trendTime);
   if (groupBy && groupBy.length > 0) {
     builderOptions.groupBy = groupBy;
   }
