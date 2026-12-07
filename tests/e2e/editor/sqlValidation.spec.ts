@@ -6,9 +6,9 @@
 
 import { expect, test } from '@grafana/plugin-e2e';
 import type { Page } from '@playwright/test';
-import { isCloudRun } from '../helpers/env';
+import { isCloudRun, skipFixtureTestsOnCloud } from '../helpers/env';
 import { exploreUrl } from '../helpers/explore';
-import { enterSql } from '../helpers/sqlEditor';
+import { enterSql, runQuery } from '../helpers/sqlEditor';
 
 /**
  * Monaco renders validation errors by adding the `squiggly-error` CSS class
@@ -82,5 +82,63 @@ test.describe('SQL editor validation', () => {
     await page.goto(exploreUrl());
     await enterSql(page, 'SELECT * FROM t /* unclosed comment');
     await expectHasErrorMarker(page);
+  });
+});
+
+interface QueryErrorMarker {
+  startColumn: number;
+  endColumn: number;
+  message: string;
+}
+
+/**
+ * The markers the SQL editor sets for the last failed run, read from Monaco, which Grafana exposes as a
+ * global. They have their own owner, so the as-you-type validation above cannot set or clear them.
+ */
+async function queryErrorMarkers(page: Page): Promise<QueryErrorMarker[]> {
+  return page.evaluate(() => {
+    const monaco = Reflect.get(window, 'monaco');
+    return monaco.editor
+      .getModelMarkers({ owner: 'clickhouse-query-error' })
+      .map(({ startColumn, endColumn, message }: QueryErrorMarker) => ({ startColumn, endColumn, message }));
+  });
+}
+
+test.describe('SQL editor markers for a query ClickHouse rejected', () => {
+  test.beforeEach(() => {
+    skipFixtureTestsOnCloud('seed.sql');
+  });
+
+  // Both queries are valid to the as-you-type check, so only the failed run can mark them.
+  test('marks where ClickHouse rejected the query, until the query is edited', async ({ page }) => {
+    const sql = "SELECT count() FROM e2e_test.events WHERE level = = 'error'";
+    await page.goto(exploreUrl());
+    await enterSql(page, sql);
+    await runQuery(page);
+
+    // ClickHouse reports the second `=` as the position where the parser failed.
+    const column = sql.lastIndexOf('=') + 1;
+    await expect
+      .poll(() => queryErrorMarkers(page))
+      .toEqual([expect.objectContaining({ startColumn: column, message: expect.stringContaining('Syntax error') })]);
+    await expect(page.locator('.squiggly-error')).toHaveCount(1);
+
+    await page.getByRole('code').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' ');
+    await expect.poll(() => queryErrorMarkers(page)).toEqual([]);
+  });
+
+  // cspell:ignore levl
+  test('marks an unknown column named by the failed run', async ({ page }) => {
+    const sql = 'SELECT levl FROM e2e_test.events';
+    await page.goto(exploreUrl());
+    await enterSql(page, sql);
+    await runQuery(page);
+
+    const start = sql.indexOf('levl') + 1;
+    await expect
+      .poll(() => queryErrorMarkers(page))
+      .toEqual([expect.objectContaining({ startColumn: start, endColumn: start + 'levl'.length })]);
   });
 });
