@@ -1,6 +1,6 @@
 import { expect, test } from '@grafana/plugin-e2e';
 import type { Locator, Page } from '@playwright/test';
-import { Filter, FilterOperator, QueryType } from '../../../src/types/queryBuilder';
+import { Filter, FilterOperator, QueryType, StringFilter } from '../../../src/types/queryBuilder';
 import { pluginVersion } from '../../../src/utils/version';
 import { FIXTURE_FROM_ISO, FIXTURE_TO_ISO, skipFixtureTestsOnCloud } from '../helpers/env';
 import { exploreUrl } from '../helpers/explore';
@@ -16,6 +16,8 @@ import { exploreUrl } from '../helpers/explore';
 //
 // Fixture: e2e_test.events from seed.sql. Its service column holds api,
 // worker, cache, scheduler and db; the two error rows are from worker and db.
+// The level path of the attributes JSON column of e2e_test.json_events holds
+// info, error and warn.
 // ---------------------------------------------------------------------------
 
 const ALL_SERVICES = ['api', 'cache', 'db', 'scheduler', 'worker'];
@@ -39,8 +41,19 @@ const levelIsError = {
   value: 'error',
 } as Filter;
 
-/** Opens Explore on a Table builder query over e2e_test.events with these filters. */
-async function openBuilderQuery(page: Page, filters: Filter[]) {
+/** A filter on the level path of the JSON column of e2e_test.json_events, which holds info, error and warn. */
+const jsonLevelFilter: StringFilter = {
+  filterType: 'custom',
+  key: 'attributes',
+  type: 'JSON',
+  mapKey: 'level',
+  operator: FilterOperator.Equals,
+  condition: 'AND',
+  value: '',
+};
+
+/** Opens Explore on a Table builder query over e2e_test.events (or another table) with these filters. */
+async function openBuilderQuery(page: Page, filters: Filter[], table = 'events') {
   await page.goto(
     exploreUrl({
       from: FIXTURE_FROM_ISO,
@@ -48,7 +61,7 @@ async function openBuilderQuery(page: Page, filters: Filter[]) {
       pluginVersion,
       builderOptions: {
         database: 'e2e_test',
-        table: 'events',
+        table,
         queryType: QueryType.Table,
         mode: 'list',
         columns: [{ name: 'message' }],
@@ -110,5 +123,15 @@ test.describe('Query builder filter value suggestions', () => {
     await page.keyboard.press('Escape');
 
     await expect(sqlPreview(page)).toContainText("service IN ('api', 'worker')");
+  });
+
+  test('suggests the values of a JSON path through the cast the filter uses', async ({ page }) => {
+    await openBuilderQuery(page, [jsonLevelFilter], 'json_events');
+
+    await valueField(page, 'single').click();
+    expect(await listedOptions(page)).toEqual(['error', 'info', 'warn']);
+
+    await page.getByRole('option', { name: 'warn', exact: true }).click();
+    await expect(sqlPreview(page)).toContainText("attributes.`level`::Nullable(String) = 'warn'");
   });
 });

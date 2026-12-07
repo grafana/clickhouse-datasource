@@ -455,6 +455,7 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
         table={activeOptions.table}
         filters={activeOptions.filters || []}
         allColumns={filterColumns}
+        tableColumns={allColumns}
         selectedColumns={activeOptions.columns || []}
         onFiltersChange={(filters: Filter[]) => mergeActiveOptions({ filters }, true)}
         onToggleAdvanced={() => setAdvancedOpen(!advancedOpen)}

@@ -461,4 +461,24 @@ test.describe('Logs Attribute columns datasource setting', () => {
     expect(q?.editorType).toBe('builder');
     expect(String(q?.rawSql ?? '')).toContain("attributes.`user_id`::Nullable(String) = 'u-4'");
   });
+
+  test('suggests the values of a JSON path in the filter popover', async ({ page, explorePage }) => {
+    await page.goto(exploreUrl(ATTRIBUTE_COLUMNS_DATASOURCE.uid));
+    await runCompactLogsQuery(page, explorePage);
+
+    await page.getByRole('button', { name: 'Add filter' }).click();
+    await page.getByPlaceholder('Select column...').click();
+    await page.keyboard.type('attributes');
+    await page
+      .getByRole('option', { name: /^attributes/ })
+      .first()
+      .click();
+    await page.getByPlaceholder('Type or select path...').click();
+    await page.keyboard.type('level');
+    await page.getByRole('option', { name: 'level', exact: true }).click();
+    await page.getByPlaceholder('Type or select...').last().click();
+
+    await expect(page.getByRole('option', { name: 'info', exact: true })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'error', exact: true })).toBeVisible();
+  });
 });

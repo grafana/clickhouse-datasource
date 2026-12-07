@@ -26,6 +26,7 @@ const renderPopover = (overrides?: {
   onAddFilter?: jest.Mock;
   onClose?: jest.Mock;
   columns?: TableColumn[];
+  tableColumns?: TableColumn[];
   selectedColumns?: readonly SelectedColumn[];
   filter?: Filter;
 }) => {
@@ -36,6 +37,7 @@ const renderPopover = (overrides?: {
       database="default"
       table="otel_logs"
       allColumns={overrides?.columns || allColumns}
+      tableColumns={overrides?.tableColumns}
       selectedColumns={overrides?.selectedColumns}
       onAddFilter={overrides?.onAddFilter || jest.fn()}
       filter={overrides?.filter}
@@ -399,6 +401,60 @@ describe('FilterPopover', () => {
     await userEvent.keyboard('{Enter}');
 
     expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+  });
+
+  it('suggests the values of the picked JSON path, narrowed by the typed text', async () => {
+    const datasource = renderPopover();
+    datasource.fetchTimeKeyColumn = jest.fn(() => Promise.resolve(undefined));
+    datasource.fetchDistinctJSONPathValues = jest.fn(() => Promise.resolve(['grafana']));
+
+    await selectColumn('LogAttributes');
+    await userEvent.type(screen.getAllByRole('combobox')[1], 'service.name');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(screen.getAllByRole('combobox')[3], 'gr');
+
+    await waitFor(() =>
+      expect(datasource.fetchDistinctJSONPathValues).toHaveBeenCalledWith(
+        'LogAttributes',
+        'service.name',
+        'default',
+        'otel_logs',
+        expect.objectContaining({ search: 'gr' })
+      )
+    );
+    expect(datasource.fetchDistinctValues).not.toHaveBeenCalled();
+  });
+
+  it("bounds the JSON path values by the query's time column, which only the table columns carry", async () => {
+    // The filterable columns leave out the time column, so its type comes from the table columns.
+    const timestamp: TableColumn = { name: 'Timestamp', type: 'DateTime64(9)', picklistValues: [] };
+    const datasource = renderPopover({
+      tableColumns: [...allColumns, timestamp],
+      selectedColumns: [{ name: 'Timestamp', hint: ColumnHint.Time }],
+    });
+    datasource.fetchTimeKeyColumn = jest.fn(() => Promise.resolve(timestamp));
+    datasource.fetchDistinctJSONPathValues = jest.fn(() => Promise.resolve([]));
+
+    await selectColumn('LogAttributes');
+    await userEvent.type(screen.getAllByRole('combobox')[1], 'service.name');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(screen.getAllByRole('combobox')[3], 'g');
+
+    await waitFor(() =>
+      expect(datasource.fetchDistinctJSONPathValues).toHaveBeenCalledWith(
+        'LogAttributes',
+        'service.name',
+        'default',
+        'otel_logs',
+        expect.objectContaining({ timeColumn: 'Timestamp', timeColumnType: 'DateTime64(9)' })
+      )
+    );
+    expect(datasource.fetchTimeKeyColumn).toHaveBeenCalledWith(
+      'default',
+      'otel_logs',
+      expect.arrayContaining([timestamp]),
+      expect.objectContaining({ name: 'Timestamp', type: 'DateTime64(9)' })
+    );
   });
 
   it('adds a JSON filter with the selected path as mapKey and the real column type', async () => {

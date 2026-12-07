@@ -407,6 +407,39 @@ describe('FilterEditor', () => {
       );
     });
 
+    it('suggests the values of a JSON path once one is picked', async () => {
+      const ds = {
+        ...mockDatasource,
+        fetchDistinctJSONPathValues: jest.fn(() => Promise.resolve(['POST', 'GET'])),
+        fetchTimeKeyColumn: jest.fn(() => Promise.resolve(undefined)),
+      } as any;
+      const jsonFilter = (mapKey?: string): StringFilter => ({
+        filterType: 'custom',
+        key: 'attributes',
+        type: 'JSON',
+        condition: 'AND',
+        operator: FilterOperator.Equals,
+        value: '',
+        ...(mapKey ? { mapKey } : {}),
+      });
+      const suggesterFor = (filter: Filter) =>
+        renderHook(() =>
+          useValueSuggester({ filter, datasource: ds, database: 'db', table: 'events', allColumns: [] }, false, true)
+        ).result.current;
+
+      expect(suggesterFor(jsonFilter())).toBeUndefined();
+      const suggest = suggesterFor(jsonFilter('http.method'))!;
+      // Prefix matches first.
+      expect(await suggest('G')).toEqual(['GET', 'POST']);
+      expect(ds.fetchDistinctJSONPathValues).toHaveBeenCalledWith(
+        'attributes',
+        'http.method',
+        'db',
+        'events',
+        expect.objectContaining({ search: 'G' })
+      );
+    });
+
     it('keeps the free-text input for operators without suggestions', async () => {
       const result = render(
         <FilterEditor

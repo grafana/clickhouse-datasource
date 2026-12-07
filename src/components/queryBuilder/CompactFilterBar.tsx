@@ -13,6 +13,8 @@ interface CompactFilterBarProps {
   table: string;
   filters: Filter[];
   allColumns: readonly TableColumn[];
+  /** Every column of the table, time columns included, for bounding the value suggestions by time. */
+  tableColumns?: readonly TableColumn[];
   selectedColumns?: readonly SelectedColumn[];
   onFiltersChange: (filters: Filter[]) => void;
   onToggleAdvanced?: () => void;
@@ -51,6 +53,7 @@ export const CompactFilterBar = (props: CompactFilterBarProps) => {
     table,
     filters,
     allColumns,
+    tableColumns,
     selectedColumns,
     onFiltersChange,
     onToggleAdvanced,
@@ -132,6 +135,7 @@ export const CompactFilterBar = (props: CompactFilterBarProps) => {
           database={database}
           table={table}
           allColumns={allColumns}
+          tableColumns={tableColumns}
           selectedColumns={selectedColumns}
           onAddFilter={onAddFilter}
           filter={editingFilterIndex === undefined ? undefined : filters[editingFilterIndex]}

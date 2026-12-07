@@ -338,8 +338,9 @@ export const FilterValueEditor = (props: {
  * role) matching the typed search, leaving out values the generated SQL would not keep as plain
  * literals. The lookup is bounded by the dashboard time range on a time column of the table keys
  * (the time role of the query when the keys use it), else reads a sample, so large tables are not
- * scanned whole. Exact and prefix matches come first. Not offered for JSON paths, a Map column
- * without a key, or Array/Tuple/Nested columns.
+ * scanned whole. Exact and prefix matches come first. A path inside a JSON column suggests the
+ * values of that path. Not offered for a Map or JSON column without a key or path, or for
+ * Array/Tuple/Nested columns.
  */
 export const useValueSuggester = (
   props: {
@@ -365,8 +366,7 @@ export const useValueSuggester = (
     !column ||
     !database ||
     !table ||
-    isJSONType ||
-    (isMapType && !filter.mapKey) ||
+    ((isMapType || isJSONType) && !filter.mapKey) ||
     /^(Array|Tuple|Nested)\(/.test(columnType)
   ) {
     return undefined;
@@ -420,7 +420,9 @@ export const useValueSuggester = (
         };
         const found = await (isMapType
           ? datasource.fetchDistinctMapValues(column, filter.mapKey!, database, table, options)
-          : datasource.fetchDistinctValues(column, database, table, options));
+          : isJSONType
+            ? datasource.fetchDistinctJSONPathValues(column, filter.mapKey!, database, table, options)
+            : datasource.fetchDistinctValues(column, database, table, options));
         // Only values the generated SQL keeps as the same quoted literal (see isPlainStringValue).
         return found.map(String).filter((v) => v !== '' && isPlainStringValue(v));
       })().catch(() => []);

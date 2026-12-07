@@ -1763,6 +1763,22 @@ export class Datasource
   }
 
   /**
+   * Distinct values of a path inside a JSON column, read through the cast the generated filter
+   * uses, so a suggested value matches the filter it fills. Always bounded like the other value
+   * suggestions: by the time range on `options.timeColumn`, else by a sample of the table.
+   */
+  async fetchDistinctJSONPathValues(
+    jsonColumn: string,
+    path: string,
+    db: string,
+    table: string,
+    options: DistinctValueOptions = {}
+  ): Promise<Array<string | number | boolean>> {
+    const expr = buildJSONPathAccess(jsonColumn, path);
+    return this.fetchData(this.valueSuggestionSql(expr, `${expr} IS NOT NULL`, db, table, options), options.signal);
+  }
+
+  /**
    * A Date or DateTime column of the table that its partition key or sorting key uses, for bounding a
    * scan by time so ClickHouse can skip parts: `preferred` (the time column of the query) when the keys
    * use it, else the first such column, the partition key first. Undefined when the keys use none: a
