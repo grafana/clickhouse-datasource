@@ -1,5 +1,5 @@
 import { SqlFunction, TableColumn } from 'types/queryBuilder';
-import { getSuggestions, Schema } from './suggestions';
+import { functionDocumentation, getSuggestions, Schema } from './suggestions';
 import { Range } from './sqlProvider';
 import { pluginMacros } from 'ch-parser/pluginMacros';
 
@@ -9,6 +9,46 @@ jest.mock('@grafana/runtime', () => ({
     replace: (s: string) => s,
   }),
 }));
+
+describe('functionDocumentation', () => {
+  it('renders the syntax, description, arguments and return value as Markdown', () => {
+    const doc = functionDocumentation({
+      name: 'toStartOfInterval',
+      syntax: 'toStartOfInterval(value, INTERVAL x unit[, time_zone])',
+      description: 'Rounds down a time to the start of an interval, see [the guide](https://clickhouse.com/docs/x).',
+      arguments: '- `value` — A [`DateTime`](/reference/data-types/datetime).',
+      returnedValue: 'The start of the interval. [`DateTime`](/reference/data-types/datetime)',
+      aliasTo: '',
+    } as SqlFunction);
+
+    expect(doc.value).toBe(
+      [
+        '```sql\ntoStartOfInterval(value, INTERVAL x unit[, time_zone])\n```',
+        'Rounds down a time to the start of an interval, see [the guide](https://clickhouse.com/docs/x).',
+        '**Arguments**\n\n- `value` — A `DateTime`.',
+        '**Returned value**\n\nThe start of the interval. `DateTime`',
+      ].join('\n\n')
+    );
+  });
+
+  it('keeps a bracket in the text before a link', () => {
+    // The p argument of LpNorm, as ClickHouse 26.11 documents it.
+    const doc = functionDocumentation({
+      name: 'LpNorm',
+      arguments:
+        '- `p` — The power. Possible values are real numbers in the range `[1; inf)`. [`UInt*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)',
+    } as SqlFunction);
+
+    expect(doc.value).toBe(
+      '**Arguments**\n\n- `p` — The power. Possible values are real numbers in the range `[1; inf)`. `UInt*` or `Float*`'
+    );
+  });
+
+  it('names the function an alias stands for, and says when there is nothing to show', () => {
+    expect(functionDocumentation({ name: 'toLower', aliasTo: 'lower' } as SqlFunction).value).toBe('Alias of `lower`.');
+    expect(functionDocumentation({ name: 'myUdf' } as SqlFunction).value).toBe('No description.');
+  });
+});
 
 describe('Suggestions', () => {
   it('matches columns case-insensitively when a prefix is typed', async () => {
@@ -521,6 +561,22 @@ describe('Suggestions in queries with CTEs', () => {
     const sql =
       'WITH x AS (SELECT ServiceName, count() AS n, toStartOfHour(Timestamp) AS h FROM otel.otel_logs GROUP BY ServiceName, h) SELECT * FROM x WHERE |';
     expect(await labels(sql)).toEqual(['ServiceName', 'n', 'h']);
+  });
+
+  it('suggests the aliases a CTE gives with keywords', async () => {
+    const sql =
+      'WITH x AS (SELECT min(Timestamp) AS first, max(Timestamp) AS last, count() AS index FROM otel.otel_logs) SELECT * FROM x WHERE |';
+    expect(await labels(sql)).toEqual(['first', 'last', 'index']);
+  });
+
+  it('quotes a CTE alias that names no column when written bare', async () => {
+    const fields = await fieldsAt(
+      'WITH x AS (SELECT count() AS null, 1 AS first FROM otel.otel_logs) SELECT * FROM x WHERE |'
+    );
+    expect(fields.map((f) => [f.label, f.insertText])).toEqual([
+      ['null', '`null`'],
+      ['first', 'first'],
+    ]);
   });
 
   it('follows chained CTEs to the table', async () => {

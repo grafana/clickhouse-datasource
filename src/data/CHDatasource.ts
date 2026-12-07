@@ -2631,8 +2631,9 @@ export class Datasource
    */
   private buildAdhocColumnExpr(col: string, source: string): string {
     // Self-describing JSON key minted by getTagKeys: the backtick form carries
-    // its own type, so it casts with no column cache.
-    const mintedJSON = parseJSONAdhocKey(col);
+    // its own type, so it casts with no column cache. Callers strip the table
+    // name, so every dot before the path belongs to the column name.
+    const mintedJSON = parseJSONAdhocKey(col, false);
     if (mintedJSON) {
       return buildJSONPathAccess(mintedJSON.column, mintedJSON.path);
     }

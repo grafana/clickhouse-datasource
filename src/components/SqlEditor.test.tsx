@@ -1,11 +1,12 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { SqlEditor } from './SqlEditor';
 import * as ui from '@grafana/ui';
 import { mockDatasource } from '__mocks__/datasource';
 import { EditorType } from 'types/sql';
 import { selectors } from 'selectors';
+import { getDefaultTimeRange, LoadingState } from '@grafana/data';
 
 const mockCompletionDispose = jest.fn();
 const mockFormattingDispose = jest.fn();
@@ -18,6 +19,12 @@ const mockMonaco = {
   },
   KeyCode: {
     Enter: 3,
+  },
+  MarkerSeverity: {
+    Error: 8,
+  },
+  editor: {
+    setModelMarkers: jest.fn(),
   },
   languages: {
     getLanguages: () => [],
@@ -37,6 +44,7 @@ const mockEditor = (value: string) => ({
   getContentHeight: () => 100,
   layout: jest.fn(),
   onDidContentSizeChange: jest.fn(),
+  onDidChangeModelContent: jest.fn(),
   onKeyUp: jest.fn(),
   addAction: jest.fn(),
   getModel: () => ({
@@ -53,6 +61,9 @@ const mockEditor = (value: string) => ({
 
 let mockEditorInstance: ReturnType<typeof mockEditor>;
 let mockCodeEditorWordWrap: boolean | undefined;
+// When set, the editor mounts only once the test calls mockMountEditor, as Monaco can mount after the first render.
+let mockDeferMount = false;
+let mockMountEditor: (() => void) | undefined;
 
 jest.mock('@grafana/ui', () => ({
   ...jest.requireActual<typeof ui>('@grafana/ui'),
@@ -68,15 +79,26 @@ jest.mock('@grafana/ui', () => ({
     wordWrap?: boolean;
   }) {
     mockCodeEditorWordWrap = wordWrap;
+    // Like the real editor, it mounts once for its text, not again whenever the callbacks change.
+    const callbacks = React.useRef({ onEditorDidMount, onEditorWillUnmount });
     React.useEffect(() => {
-      if (onEditorDidMount) {
+      callbacks.current = { onEditorDidMount, onEditorWillUnmount };
+    });
+    React.useEffect(() => {
+      const latest = callbacks.current;
+      const mount = () => {
         mockEditorInstance = mockEditor(value);
-        onEditorDidMount(mockEditorInstance, mockMonaco);
+        latest.onEditorDidMount?.(mockEditorInstance, mockMonaco);
+      };
+      if (mockDeferMount) {
+        mockMountEditor = mount;
+      } else {
+        mount();
       }
       return () => {
-        onEditorWillUnmount?.();
+        callbacks.current.onEditorWillUnmount?.();
       };
-    }, [onEditorDidMount, onEditorWillUnmount, value]);
+    }, [value]);
 
     return <div data-testid="code-editor">{value}</div>;
   },
@@ -90,6 +112,93 @@ describe('SQL Editor', () => {
     mockFormattingDispose.mockClear();
     mockMonaco.languages.registerCompletionItemProvider.mockClear();
     mockMonaco.languages.registerDocumentFormattingEditProvider.mockClear();
+    mockMonaco.editor.setModelMarkers.mockClear();
+  });
+
+  it('marks where the last run failed, and clears the marker when the text changes', () => {
+    const rawSql =
+      "SELECT toStartOfInterval(Timestamp, INTERVAL 1 HOUR) AS t\n  concat(ServiceName, ' ', SeverityText) AS s\nFROM otel_logs";
+    const message =
+      "error querying the database: code: 62, message: Syntax error: failed at position 61 (concat) (line 2, col 3): concat(ServiceName, ' ', SeverityText) AS s. Expected one of: token, Comma, FROM";
+
+    render(
+      <SqlEditor
+        query={{ pluginVersion: '', rawSql, refId: 'A', editorType: EditorType.SQL }}
+        onChange={jest.fn()}
+        onRunQuery={jest.fn()}
+        datasource={mockDatasource}
+        data={{
+          state: LoadingState.Error,
+          series: [],
+          timeRange: getDefaultTimeRange(),
+          errors: [{ refId: 'A', message }],
+        }}
+      />
+    );
+
+    expect(mockMonaco.editor.setModelMarkers).toHaveBeenLastCalledWith(expect.anything(), 'clickhouse-query-error', [
+      expect.objectContaining({ startLineNumber: 2, startColumn: 3, endColumn: 9, severity: 8, source: 'ClickHouse' }),
+    ]);
+
+    const onContentChange = (mockEditorInstance.onDidChangeModelContent as jest.Mock).mock.calls[0][0];
+    onContentChange();
+    expect(mockMonaco.editor.setModelMarkers).toHaveBeenLastCalledWith(expect.anything(), 'clickhouse-query-error', []);
+  });
+
+  describe('the errors of a run', () => {
+    const rawSql = 'SELECT ServiceNme FROM otel_logs';
+    const message =
+      "error querying the database: code: 47, message: Unknown expression identifier `ServiceNme`. Maybe you meant: ['ServiceName']. In scope SELECT ServiceNme FROM otel_logs";
+    const failedRun = {
+      state: LoadingState.Error,
+      series: [],
+      timeRange: getDefaultTimeRange(),
+      errors: [{ refId: 'A', message }],
+    };
+    const editor = (data?: typeof failedRun) => (
+      <SqlEditor
+        query={{ pluginVersion: '', rawSql, refId: 'A', editorType: EditorType.SQL }}
+        onChange={jest.fn()}
+        onRunQuery={jest.fn()}
+        datasource={mockDatasource}
+        data={data}
+      />
+    );
+    const unknownColumn = [expect.objectContaining({ startLineNumber: 1, startColumn: 8, endColumn: 18 })];
+
+    it('are marked when they arrive after the editor mounted', () => {
+      const { rerender } = render(editor());
+      expect(mockMonaco.editor.setModelMarkers).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'clickhouse-query-error',
+        unknownColumn
+      );
+
+      rerender(editor(failedRun));
+      expect(mockMonaco.editor.setModelMarkers).toHaveBeenLastCalledWith(
+        expect.anything(),
+        'clickhouse-query-error',
+        unknownColumn
+      );
+    });
+
+    it('are marked when the editor mounts after the first render', () => {
+      mockDeferMount = true;
+      try {
+        render(editor(failedRun));
+        expect(mockMonaco.editor.setModelMarkers).not.toHaveBeenCalled();
+
+        act(() => mockMountEditor?.());
+        expect(mockMonaco.editor.setModelMarkers).toHaveBeenLastCalledWith(
+          expect.anything(),
+          'clickhouse-query-error',
+          unknownColumn
+        );
+      } finally {
+        mockDeferMount = false;
+        mockMountEditor = undefined;
+      }
+    });
   });
 
   it('wraps long lines', () => {
@@ -102,6 +211,36 @@ describe('SQL Editor', () => {
       />
     );
     expect(mockCodeEditorWordWrap).toBe(true);
+  });
+
+  it('marks an unknown column the last run named', () => {
+    const rawSql = 'SELECT ServiceNme FROM otel_logs';
+    const message =
+      "error querying the database: code: 47, message: Unknown expression identifier `ServiceNme`. Maybe you meant: ['ServiceName']. In scope SELECT ServiceNme FROM otel_logs";
+
+    render(
+      <SqlEditor
+        query={{ pluginVersion: '', rawSql, refId: 'A', editorType: EditorType.SQL }}
+        onChange={jest.fn()}
+        onRunQuery={jest.fn()}
+        datasource={mockDatasource}
+        data={{
+          state: LoadingState.Error,
+          series: [],
+          timeRange: getDefaultTimeRange(),
+          errors: [{ refId: 'A', message }],
+        }}
+      />
+    );
+
+    expect(mockMonaco.editor.setModelMarkers).toHaveBeenLastCalledWith(expect.anything(), 'clickhouse-query-error', [
+      expect.objectContaining({
+        startLineNumber: 1,
+        startColumn: 8,
+        endColumn: 18,
+        message: 'Unknown column "ServiceNme". Did you mean "ServiceName"?',
+      }),
+    ]);
   });
 
   it('Should display sql in the editor', () => {
