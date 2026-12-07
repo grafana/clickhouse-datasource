@@ -26,7 +26,7 @@ type client struct {
 	mu         sync.Mutex
 	providers  map[string]openfeature.FeatureProvider
 	cache      map[string]cacheEntry
-	refreshing map[string]struct{}
+	refreshing map[string]chan struct{}
 	refreshes  sync.WaitGroup
 }
 
@@ -42,14 +42,14 @@ func newClient() *client {
 	return &client{
 		providers:  map[string]openfeature.FeatureProvider{},
 		cache:      map[string]cacheEntry{},
-		refreshing: map[string]struct{}{},
+		refreshing: map[string]chan struct{}{},
 	}
 }
 
 var defaultClient = newClient()
 
-// IsEnabled returns the cached answer for flag and the tenant of ctx without waiting, or defaultValue for a disabled
-// flag or when there is no answer yet.
+// IsEnabled returns the cached answer for flag and the tenant of ctx, or defaultValue for a disabled flag or when
+// there is no answer. Only the first query for a key waits for an answer, and only until ctx ends.
 func IsEnabled(ctx context.Context, flag string, defaultValue bool) bool {
 	return defaultClient.isEnabled(ctx, flag, defaultValue)
 }
@@ -65,7 +65,8 @@ func (c *client) isEnabled(ctx context.Context, flag string, defaultValue bool) 
 		evaluationsTotal.WithLabelValues(flag, outcomeUnconfigured).Inc()
 		return defaultValue
 	}
-	// The static provider serves only flags in Grafana's registry, and plugins have no credentials for features-service.
+	// Grafana answers 500 and logs an error for each static flag that [feature_toggles] does not set, and plugins have
+	// no credentials for features-service.
 	if of.ProviderType != "ofrep" {
 		evaluationsTotal.WithLabelValues(flag, outcomeUnconfigured).Inc()
 		return defaultValue
@@ -75,30 +76,42 @@ func (c *client) isEnabled(ctx context.Context, flag string, defaultValue bool) 
 	targetingKey, _ := evalCtx[openfeature.TargetingKey].(string)
 	key := flag + "|" + of.URL + "|" + targetingKey
 
-	entry, ok := c.cached(ctx, logger, key, flag, of, evalCtx)
-	if !ok {
-		return defaultValue
+	entry, hit := c.cached(ctx, logger, key, flag, of, evalCtx)
+	if hit {
+		evaluationsTotal.WithLabelValues(flag, outcomeHit).Inc()
 	}
-	evaluationsTotal.WithLabelValues(flag, outcomeHit).Inc()
 	if entry.useDefault {
 		return defaultValue
 	}
 	return entry.value
 }
 
-// cached returns the entry for key and whether one exists, starting one refresh when it is missing or expired.
+// cached returns the entry for key and whether it was already cached, starting one refresh when the entry is missing
+// or expired. With no entry, it waits for that refresh until ctx is done.
 func (c *client) cached(ctx context.Context, logger log.Logger, key, flag string, of config.OpenFeatureConfig, evalCtx openfeature.FlattenedContext) (cacheEntry, bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	entry, ok := c.cache[key]
-	_, refreshing := c.refreshing[key]
+	done, refreshing := c.refreshing[key]
 	if (!ok || !time.Now().Before(entry.expires)) && !refreshing {
-		c.refreshing[key] = struct{}{}
+		done = make(chan struct{})
+		c.refreshing[key] = done
 		// The refresh outlives the query that starts it, and its answer serves every query in the TTL window.
 		refreshCtx := context.WithoutCancel(ctx)
 		c.refreshes.Go(func() { c.refresh(refreshCtx, logger, key, flag, of, evalCtx) })
 	}
-	return entry, ok
+	c.mu.Unlock()
+	if ok {
+		return entry, true
+	}
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return cacheEntry{useDefault: true}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cache[key], false
 }
 
 // refresh caches the OFREP answer for key for the TTL. A general error keeps the previous answer until maxStale after
@@ -136,6 +149,7 @@ func (c *client) refresh(ctx context.Context, logger log.Logger, key, flag strin
 		entry = cacheEntry{useDefault: true, expires: now.Add(min(ttl, defaultCacheTTL))}
 	}
 	c.cache[key] = entry
+	close(c.refreshing[key])
 	delete(c.refreshing, key)
 }
 
