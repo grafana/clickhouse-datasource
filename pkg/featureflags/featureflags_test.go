@@ -523,12 +523,12 @@ func TestEvaluationRequestCarriesContext(t *testing.T) {
 		{
 			name:      "request namespace is the targeting key and host attributes are merged",
 			namespace: "stacks-42",
-			attrs:     `{"stackId":"42","slug":"mystack","env":"test"}`,
+			attrs:     `{"stackId":"42","slug":"my-stack","env":"test"}`,
 			want: map[string]any{
 				"targetingKey": "stacks-42",
 				"namespace":    "stacks-42",
 				"stackId":      "42",
-				"slug":         "mystack",
+				"slug":         "my-stack",
 				"env":          "test",
 			},
 		},
