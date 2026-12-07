@@ -1650,25 +1650,14 @@ export class Datasource
     return this.fetchData(rawSql);
   }
 
-  async fetchUniqueJSONPaths(jsonColumn: string, db: string, table: string, keysColumn?: string): Promise<string[]> {
-    const rawSql = keysColumn
-      ? `SELECT DISTINCT arrayJoin(${escapeIdentifier(keysColumn)}) as path FROM ${escapeIdentifier(db)}.${escapeIdentifier(table)} LIMIT 1000`
-      : `SELECT DISTINCT arrayJoin(JSONAllPaths(${escapeIdentifier(jsonColumn)})) as path FROM ${escapeIdentifier(db)}.${escapeIdentifier(table)} LIMIT 1000`;
-    return this.fetchData(rawSql);
-  }
-
   /**
-   * JSON-path discovery for adhoc tag-key expansion. Twin of `fetchUniqueMapKeys`:
-   * same discovery toggle and bounding (time-window on the known OTel table, else
-   * a row sample) since `JSONAllPaths` over a full column is a scan. Reads a
-   * companion `<col>Keys` array column directly when present.
+   * JSON-path discovery for the filter editors, the column picker and adhoc tag-key expansion. Twin
+   * of `fetchUniqueMapKeys`: same discovery toggle and bounding (time-window on the known OTel
+   * table, else a row sample). A bare `LIMIT 1000` does not bound `DISTINCT arrayJoin(JSONAllPaths(...))`
+   * when the column has fewer than 1000 distinct paths, the usual case, so it would read the whole
+   * column. Reads a companion `<col>Keys` array column directly when present.
    */
-  async fetchUniqueJSONPathsForAdhoc(
-    jsonColumn: string,
-    db: string,
-    table: string,
-    keysColumn?: string
-  ): Promise<string[]> {
+  async fetchUniqueJSONPaths(jsonColumn: string, db: string, table: string, keysColumn?: string): Promise<string[]> {
     if (!this.isMapKeysDiscoveryEnabled()) {
       return [];
     }
@@ -2365,7 +2354,7 @@ export class Datasource
         // path source than introspecting the JSON via JSONAllPaths.
         const keysColumn = columnNames.has(`${c.name}Keys`) ? `${c.name}Keys` : undefined;
         try {
-          return { col: c, keys: await this.fetchUniqueJSONPathsForAdhoc(c.name, db, c.table, keysColumn) };
+          return { col: c, keys: await this.fetchUniqueJSONPaths(c.name, db, c.table, keysColumn) };
         } catch (ex) {
           console.warn(`Failed to fetch JSON paths for ${db}.${c.table}.${c.name}:`, ex);
           return { col: c, keys: [] as string[] };

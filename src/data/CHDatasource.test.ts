@@ -1273,7 +1273,7 @@ describe('ClickHouseDatasource', () => {
         { name: 'level', type: 'String', table: 'events' },
         { name: 'ResourceAttributes', type: 'JSON', table: 'events' },
       ]);
-      // fetchUniqueJSONPathsForAdhoc → distinct JSON paths for ResourceAttributes.
+      // fetchUniqueJSONPaths → distinct JSON paths for ResourceAttributes.
       const pathsFrame = arrayToDataFrame([{ path: 'k8s.pod' }, { path: 'level' }]);
       jest.spyOn(ds, 'query').mockImplementation((request) => {
         const sql = request.targets[0].rawSql ?? '';
@@ -1655,6 +1655,58 @@ describe('ClickHouseDatasource', () => {
       // system.columns lookup is the single query — no per-column map-key probes.
       const probeCalls = spy.mock.calls.filter((c) => (c[0].targets[0].rawSql ?? '').includes('arrayJoin'));
       expect(probeCalls).toHaveLength(0);
+    });
+  });
+
+  describe('fetchUniqueJSONPaths probe', () => {
+    // The filter editors and the column picker list JSON paths with this probe. With fewer than
+    // 1000 distinct paths, a bare LIMIT 1000 does not stop DISTINCT + arrayJoin early, so an
+    // unbounded probe reads the whole JSON column.
+    it('bounds the probe to a row-sampled subquery for free-form tables (no time column known)', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const frame = arrayToDataFrame([{ path: 'http.status' }, { path: 'user.id' }]);
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
+
+      const result = await ds.fetchUniqueJSONPaths('attributes', 'db', 'events');
+      expect(result).toEqual(['http.status', 'user.id']);
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
+        'SELECT DISTINCT arrayJoin(JSONAllPaths("attributes")) as path FROM (SELECT "attributes" FROM "db"."events" LIMIT 100000) LIMIT 1000'
+      );
+    });
+
+    it('bounds the probe to the configured logs time column when the target is the logs table', async () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.logs = {
+        defaultDatabase: 'otel',
+        defaultTable: 'otel_logs',
+        otelEnabled: false,
+        timeColumn: 'Timestamp',
+      };
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
+
+      await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
+        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM "otel"."otel_logs" WHERE "Timestamp" >= now() - INTERVAL 6 HOUR LIMIT 1000'
+      );
+    });
+
+    it('reads the companion keys column within the same bound', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
+
+      await ds.fetchUniqueJSONPaths('attributes', 'db', 'events', 'attributesKeys');
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
+        'SELECT DISTINCT arrayJoin("attributesKeys") as path FROM (SELECT "attributesKeys" FROM "db"."events" LIMIT 100000) LIMIT 1000'
+      );
+    });
+
+    it('short-circuits to empty when discovery is disabled, without issuing a query', async () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.enableMapKeysDiscovery = false;
+      const spy = jest.spyOn(ds, 'query');
+
+      expect(await ds.fetchUniqueJSONPaths('attributes', 'db', 'events')).toEqual([]);
+      expect(spy).not.toHaveBeenCalled();
     });
   });
 
