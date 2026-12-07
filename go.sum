@@ -144,8 +144,8 @@ github.com/grafana/dataplane/sdata v0.0.10 h1:mQaAfxW8O0H6Y/RHB0OABhG0CGSoCQuitF
 github.com/grafana/dataplane/sdata v0.0.10/go.mod h1:4qLpEPuzPgut9vEumHBa4cHgmZ+bPv8KJ+Kjlfy9Xh8=
 github.com/grafana/dsconfig/dsconfig v0.0.13 h1:l3tdUbbmaNj9pCW2bEKQKPCa3eWsZ/fmWZnr3TdhW2M=
 github.com/grafana/dsconfig/dsconfig v0.0.13/go.mod h1:SawBC31Ajayyq9vuvIhsNfhy8a8s6rmIUdx+ScQDYs4=
-github.com/grafana/dsconfig/schema v0.0.13 h1:XSmm5nP9NkMx0J/W87myvzfOaK1VaEPExQYlEL49AGw=
-github.com/grafana/dsconfig/schema v0.0.13/go.mod h1:N/x7ChhNHeopMP3gsLYRt3bgTRzbnOGX2ATlLGFqPTk=
+github.com/grafana/dsconfig/schema v0.0.14 h1:2bdjQkqan7WqSyVBPrI1FDa0Q2bzEmBFDRV3qdSp1Iw=
+github.com/grafana/dsconfig/schema v0.0.14/go.mod h1:Z0Jd0vN8Tc9rAu1mVo1f5kQJSaAPQ0obu4r+LFx1zhc=
 github.com/grafana/dskit v0.0.0-20260108123158-1a1acfb6ef2e h1:zP30ZbtnWjy0KJxToqCLARauAtgFD+TAEB/sk4IBb9s=
 github.com/grafana/dskit v0.0.0-20260108123158-1a1acfb6ef2e/go.mod h1:Tl9i4F2CPp3cOiXo06JObTh05tENG/NV/ombn2XOY7Y=
 github.com/grafana/grafana-plugin-sdk-go v0.303.1 h1:kYpR7UR/+XamtQa6ZrQHz5dy8Hf8wrslIbsBCor5Rqc=
