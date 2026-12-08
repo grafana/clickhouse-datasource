@@ -1,5 +1,5 @@
 import { expect, test, ExplorePage } from '@grafana/plugin-e2e';
-import { Page } from '@playwright/test';
+import { Page, Request } from '@playwright/test';
 import { createTestDataSources, deleteTestDataSources, TestDataSource } from './helpers/datasources';
 import { DATASOURCE_UID } from './helpers/env';
 
@@ -466,19 +466,102 @@ test.describe('Logs Attribute columns datasource setting', () => {
     await page.goto(exploreUrl(ATTRIBUTE_COLUMNS_DATASOURCE.uid));
     await runCompactLogsQuery(page, explorePage);
 
-    await page.getByRole('button', { name: 'Add filter' }).click();
-    await page.getByPlaceholder('Select column...').click();
-    await page.keyboard.type('attributes');
-    await page
-      .getByRole('option', { name: /^attributes/ })
-      .first()
-      .click();
-    await page.getByPlaceholder('Type or select path...').click();
-    await page.keyboard.type('level');
-    await page.getByRole('option', { name: 'level', exact: true }).click();
-    await page.getByPlaceholder('Type or select...').last().click();
+    await openJSONPathValues(page, 'attributes', 'level');
 
     await expect(page.getByRole('option', { name: 'info', exact: true })).toBeVisible();
     await expect(page.getByRole('option', { name: 'error', exact: true })).toBeVisible();
   });
 });
+
+// A logs table whose JSON body is MATERIALIZED from a raw body that mixes JSON and plain text
+// (tests/fixtures/logs_json_body.sql). `JsonBody` has typed paths, so a text row reads them as ''.
+const JSON_BODY_DATASOURCE: TestDataSource = {
+  uid: 'clickhouse-e2e-logs-json-body',
+  name: 'ClickHouse Logs JSON Body (e2e)',
+  jsonData: {
+    database: 'e2e_test',
+    configMode: 'single-table',
+    signalType: 'logs',
+    logs: {
+      defaultDatabase: 'e2e_test',
+      defaultTable: 'logs_json_body',
+      otelEnabled: false,
+      filterTimeColumn: 'TimestampTime',
+      timeColumn: 'Timestamp',
+      levelColumn: 'SeverityText',
+      messageColumn: 'Body',
+      attributeColumns: ['JsonBody'],
+    },
+  },
+};
+
+test.describe('Typed JSON body derived from a mixed text and JSON body', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeAll(async () => {
+    if (isCloudRun) {
+      return;
+    }
+    await deleteTestDataSources([JSON_BODY_DATASOURCE]);
+    await createTestDataSources([JSON_BODY_DATASOURCE]);
+  });
+
+  test.afterAll(async () => {
+    if (isCloudRun) {
+      return;
+    }
+    await deleteTestDataSources([JSON_BODY_DATASOURCE]);
+  });
+
+  test.beforeEach(() => {
+    test.skip(
+      isCloudRun,
+      'Depends on the local e2e_test.logs_json_body fixture (tests/fixtures/logs_json_body.sql) loaded via the e2e-data-loader Docker service, which is not available on Cloud.'
+    );
+  });
+
+  test('suggests the values of a typed path from the time range, without the empty value of text rows', async ({
+    page,
+    explorePage,
+  }) => {
+    await page.goto(exploreUrl(JSON_BODY_DATASOURCE.uid));
+    await runCompactLogsQuery(page, explorePage);
+
+    const lookup = page.waitForRequest((request) =>
+      requestSql(request).includes('SELECT DISTINCT JsonBody.`request`.`method`::Nullable(String)')
+    );
+    await openJSONPathValues(page, 'JsonBody', 'request.method');
+
+    // The time column the table is sorted by, within the fixture window.
+    expect(requestSql(await lookup)).toContain(
+      `"TimestampTime" >= fromUnixTimestamp(${Date.parse(FIXTURE_FROM_ISO) / 1000}) AND "TimestampTime" <= fromUnixTimestamp(${Date.parse(FIXTURE_TO_ISO) / 1000})`
+    );
+    await expect(page.getByRole('option').first()).toBeVisible();
+    const values = (await page.getByRole('option').allInnerTexts()).map((text) => text.trim()).sort();
+    expect(values).toEqual(['DELETE', 'GET', 'POST']);
+  });
+});
+
+/** Opens the compact view's Add filter on a path of a JSON column and opens its value field. */
+async function openJSONPathValues(page: Page, column: string, path: string) {
+  await page.getByRole('button', { name: 'Add filter' }).click();
+  await page.getByPlaceholder('Select column...').click();
+  await page.keyboard.type(column);
+  await page
+    .getByRole('option', { name: new RegExp(`^${column}`) })
+    .first()
+    .click();
+  await page.getByPlaceholder('Type or select path...').click();
+  await page.keyboard.type(path);
+  await page.getByRole('option', { name: path, exact: true }).click();
+  await page.getByPlaceholder('Type or select...').last().click();
+}
+
+/** Every rawSql of an /api/ds/query request, or '' for any other request. */
+function requestSql(request: Request): string {
+  if (request.method() !== 'POST' || !request.url().includes('/api/ds/query')) {
+    return '';
+  }
+  const queries: Array<{ rawSql?: string }> = request.postDataJSON()?.queries ?? [];
+  return queries.map((query) => query.rawSql ?? '').join('\n');
+}
