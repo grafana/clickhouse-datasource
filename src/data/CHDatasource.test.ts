@@ -33,6 +33,7 @@ import {
 import { CHBuilderQuery, CHQuery, CHSqlQuery, EditorType } from 'types/sql';
 import { AdHocFilter } from './adHocFilter';
 import { Datasource } from './CHDatasource';
+import { generateSql } from './sqlGenerator';
 import * as logs from './logs';
 
 jest.mock('./logs', () => ({
@@ -2984,6 +2985,30 @@ describe('ClickHouseDatasource', () => {
         expect(result?.rawSql).not.toContain('body LIKE');
       });
 
+      // The volume and the logs list match a search the same way, a quoted search as its text.
+      it.each([
+        ["'timeout'", "LIKE '%timeout%'"],
+        ["it's", "LIKE '%it\\'s%'"],
+        ["can''t", "LIKE '%can\\'t%'"],
+      ])('matches the search %s in the volume as in the logs list', (search, like) => {
+        jest
+          .spyOn(logs, 'getTimeFieldRoundingClause')
+          .mockReturnValue('toStartOfInterval("created_at", INTERVAL 1 DAY)');
+        const builderOptions = {
+          ...query.builderOptions,
+          queryType: QueryType.Logs,
+          columns: [
+            { name: 'created_at', hint: ColumnHint.Time },
+            { name: 'Body', hint: ColumnHint.LogMessage },
+          ],
+          meta: { logMessageLike: search },
+        };
+        const volume = datasource.getSupplementaryLogsVolumeQuery(request, { ...query, builderOptions });
+
+        expect(volume?.rawSql).toContain(`Body ${like}`);
+        expect(generateSql(builderOptions)).toContain(`body ${like}`);
+      });
+
       it('should not apply a message filter when meta.logMessageLike is unset', () => {
         jest
           .spyOn(logs, 'getTimeFieldRoundingClause')
@@ -3512,6 +3537,47 @@ describe('ClickHouseDatasource', () => {
       expect((result as CHBuilderQuery).builderOptions.filters![0].mapKey).toBe('service_name');
     });
 
+    // A value of a log line is data, so it is matched as text, also where the builder renders a typed
+    // value as SQL.
+    it.each([
+      ['Mozilla/5.0 (X11; Linux x86_64)', "'Mozilla/5.0 (X11; Linux x86_64)'"],
+      ["it's cached", "'it\\'s cached'"],
+      ['C:\\temp\\', "'C:\\\\temp\\\\'"],
+      ['took $__interval', "'took \\x24__interval'"],
+      [' padded ', "' padded '"],
+      ['[[host]]', "'[\\x5Bhost]]'"],
+    ])('ADD_FILTER and ADD_FILTER_OUT match %j as text', (value, literal) => {
+      const filtered = datasource.modifyQuery(query, {
+        type: 'ADD_FILTER',
+        options: { key: 'LogAttributes.agent', value },
+      } as any) as CHBuilderQuery;
+      expect(filtered.builderOptions.filters![0]).toMatchObject({ operator: FilterOperator.Equals, value: literal });
+      expect(filtered.rawSql).toContain(`LogAttributes['agent'] = ${literal}`);
+      expect(datasource.queryHasFilter(filtered, { key: 'LogAttributes.agent', value })).toBe(true);
+
+      // Filtering out the same value again replaces the filter instead of adding a second one.
+      const excluded = datasource.modifyQuery(query, {
+        type: 'ADD_FILTER_OUT',
+        options: { key: 'LogAttributes.agent', value },
+      } as any) as CHBuilderQuery;
+      const twice = datasource.modifyQuery(excluded, {
+        type: 'ADD_FILTER_OUT',
+        options: { key: 'LogAttributes.agent', value },
+      } as any) as CHBuilderQuery;
+      expect(twice.builderOptions.filters).toHaveLength(1);
+      expect(twice.rawSql).toContain(`LogAttributes['agent'] != ${literal}`);
+    });
+
+    it('ADD_FILTER keeps a plain value of a log line as it is', () => {
+      const result = datasource.modifyQuery(query, {
+        type: 'ADD_FILTER',
+        options: { key: 'LogAttributes.method', value: 'GET' },
+      } as any) as CHBuilderQuery;
+
+      expect(result.builderOptions.filters![0]).toMatchObject({ value: 'GET' });
+      expect(result.rawSql).toContain("LogAttributes['method'] = 'GET'");
+    });
+
     describe('map-key attribute filter type resolution', () => {
       // Default OTel columns are stored without a type; a query loaded from the
       // Explore URL keeps them untyped. The attribute filter must still resolve
@@ -3787,6 +3853,22 @@ describe('ClickHouseDatasource', () => {
     });
 
     describe('ADD_STRING_FILTER', () => {
+      // Text selected in a log line is matched as text, so its `%` and `_` are not wildcards.
+      it.each([
+        ['timeout', 'timeout', "Body ILIKE '%timeout%'"],
+        ['user_id', "'user_id'", "Body ILIKE '%user\\\\_id%'"],
+        ['100%', "'100%'", "Body ILIKE '%100\\\\%%'"],
+        ['C:\\_tmp', "'C:\\\\_tmp'", "Body ILIKE '%C:\\\\\\\\\\\\_tmp%'"],
+      ])('stores the selected text %j as %j', (text, stored, sql) => {
+        const result = datasource.modifyQuery(query, {
+          type: 'ADD_STRING_FILTER',
+          options: { key: 'Body', value: text },
+        } as any) as CHBuilderQuery;
+
+        expect(result.builderOptions.filters![0]).toMatchObject({ operator: FilterOperator.ILike, value: stored });
+        expect(result.rawSql).toContain(sql);
+      });
+
       it('adds an ILike filter using the provided key', () => {
         const result = datasource.modifyQuery(query, {
           type: 'ADD_STRING_FILTER',
@@ -4351,6 +4433,17 @@ describe('ClickHouseDatasource', () => {
         expect(sent.rawSql).toContain("LogAttributes['host'] = 'web'");
       });
 
+      it.each([
+        ['Map(String, String)', "LogAttributes['agent'] = 'Mozilla/5.0 (X11; it\\'s)'"],
+        ['JSON', "LogAttributes.`agent`::Nullable(String) = 'Mozilla/5.0 (X11; it\\'s)'"],
+      ])('matches a value with parentheses and a quote as text in a %s attributes column', async (type, expected) => {
+        const { ds, querySpy, query } = setup("LogAttributes['agent']", type);
+
+        await ds.getLogRowContext(makeAttributesRow({ agent: "Mozilla/5.0 (X11; it's)" }), contextOptions, query);
+
+        expect(sentQuery(querySpy).rawSql).toContain(expected);
+      });
+
       it('does not throw on a numeric value when the attributes column type is unknown', async () => {
         const { ds, querySpy, query } = setup("LogAttributes['bytes']", undefined);
 
@@ -4901,6 +4994,67 @@ describe('ClickHouseDatasource', () => {
       }) as CHBuilderQuery;
 
       expect(result.builderOptions.filters).toHaveLength(0);
+    });
+
+    it('FILTER_FOR on a value with parentheses adds a string literal filter and toggles it off again', () => {
+      const value = 'Mozilla/5.0 (X11; Linux x86_64)';
+
+      const added = datasource.toggleQueryFilter(query, {
+        type: 'FILTER_FOR',
+        options: { key: 'agent', value },
+      }) as CHBuilderQuery;
+      expect(added.builderOptions.filters![0]).toMatchObject({ operator: FilterOperator.Equals, value: `'${value}'` });
+      expect(added.rawSql).toContain(`agent = '${value}'`);
+      expect(datasource.queryHasFilter(added, { key: 'agent', value })).toBe(true);
+
+      const removed = datasource.toggleQueryFilter(added, {
+        type: 'FILTER_FOR',
+        options: { key: 'agent', value },
+      }) as CHBuilderQuery;
+      expect(removed.builderOptions.filters).toHaveLength(0);
+    });
+
+    it('FILTER_OUT on a value with parentheses replaces the filter for it', () => {
+      const value = 'Mozilla/5.0 (X11; Linux x86_64)';
+
+      const added = datasource.toggleQueryFilter(query, {
+        type: 'FILTER_FOR',
+        options: { key: 'agent', value },
+      }) as CHBuilderQuery;
+      const excluded = datasource.toggleQueryFilter(added, {
+        type: 'FILTER_OUT',
+        options: { key: 'agent', value },
+      }) as CHBuilderQuery;
+
+      expect(excluded.builderOptions.filters).toEqual([
+        expect.objectContaining({ operator: FilterOperator.NotEquals, value: `'${value}'` }),
+      ]);
+    });
+
+    it('FILTER_FOR toggles off a filter saved with the value as it is', () => {
+      const saved: CHBuilderQuery = {
+        ...query,
+        builderOptions: {
+          ...query.builderOptions,
+          filters: [
+            {
+              condition: 'AND',
+              key: 'agent',
+              filterType: 'custom',
+              type: 'string',
+              operator: FilterOperator.Equals,
+              value: ' padded',
+            },
+          ],
+        },
+      };
+
+      expect(datasource.queryHasFilter(saved, { key: 'agent', value: ' padded' })).toBe(true);
+      const removed = datasource.toggleQueryFilter(saved, {
+        type: 'FILTER_FOR',
+        options: { key: 'agent', value: ' padded' },
+      }) as CHBuilderQuery;
+      expect(removed.builderOptions.filters).toHaveLength(0);
     });
 
     it('FILTER_FOR replaces existing NotEquals filter with Equals', () => {
