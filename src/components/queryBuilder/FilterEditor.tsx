@@ -603,6 +603,9 @@ export const FilterEditor = (props: {
         onChange={(option) => option && onFilterOperatorChange(option.value)}
       />
       <FilterValueEditor
+        // A new column, key or path remounts the value field, which would otherwise show the values
+        // of the previous one while its own load.
+        key={`${filter.hint ?? ''}\u0000${filter.key}\u0000${filter.mapKey ?? ''}`}
         filter={filter}
         onFilterChange={onFilterValueChange}
         allColumns={fieldsList}
@@ -626,7 +629,7 @@ const hasValue = (f: Filter) =>
   !('value' in f) || (Array.isArray(f.value) ? f.value.length > 0 : f.value !== '' && f.value !== undefined);
 
 /** The SQL condition of every filter but the one at `index`, skipping filters not filled in yet. */
-const getOtherFiltersSql = (filters: Filter[], index: number, columns: readonly SelectedColumn[] = []) =>
+export const getOtherFiltersSql = (filters: Filter[], index: number, columns: readonly SelectedColumn[] = []) =>
   getFilters({
     database: '',
     table: '',

@@ -214,6 +214,35 @@ describe('FilterEditor', () => {
       await waitFor(() => expect(onFilterChange).toHaveBeenCalledWith(0, expect.objectContaining({ value: 'api' })));
     });
 
+    // The value field kept showing the values of the previous path while those of the new one loaded.
+    it('remounts the value field when the path of a JSON filter changes', () => {
+      const ds = { ...mockDatasource, fetchUniqueJSONPaths: jest.fn(() => Promise.resolve([])) } as any;
+      const filter: StringFilter = {
+        filterType: 'custom',
+        key: 'attributes',
+        type: 'JSON',
+        mapKey: 'level',
+        condition: 'AND',
+        operator: FilterOperator.Equals,
+        value: '',
+      };
+      const props = {
+        allColumns: [{ name: 'attributes', type: 'JSON', picklistValues: [] }],
+        index: 0,
+        onFilterChange: jest.fn(),
+        removeFilter: jest.fn(),
+        datasource: ds,
+        database: 'db',
+        table: 'events',
+      };
+      const { rerender, getByTestId } = render(<FilterEditor {...props} filter={filter} />);
+      const before = getByTestId('query-builder-filters-single-string-value-container');
+
+      rerender(<FilterEditor {...props} filter={{ ...filter, mapKey: 'http.method' }} />);
+
+      expect(getByTestId('query-builder-filters-single-string-value-container')).not.toBe(before);
+    });
+
     it('reads a sample when the time column of the query is outside the table keys', async () => {
       const { result, ds } = renderWithSuggestions(serviceFilter(), ['api']);
       ds.fetchTimeKeyColumn.mockResolvedValue(undefined);

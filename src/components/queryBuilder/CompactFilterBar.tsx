@@ -4,6 +4,7 @@ import { GrafanaTheme2 } from '@grafana/data';
 import { Button, Tooltip, useStyles2 } from '@grafana/ui';
 import { Datasource } from 'data/CHDatasource';
 import { Filter, SelectedColumn, TableColumn } from 'types/queryBuilder';
+import { getOtherFiltersSql } from './FilterEditor';
 import { FilterPopover } from './FilterPopover';
 import { FilterTagBar } from './FilterTagBar';
 
@@ -13,8 +14,8 @@ interface CompactFilterBarProps {
   table: string;
   filters: Filter[];
   allColumns: readonly TableColumn[];
-  /** Every column of the table, time columns included, for bounding the value suggestions by time. */
-  tableColumns?: readonly TableColumn[];
+  /** Every column of the table, time columns included, which bound the value suggestions by time. */
+  tableColumns: readonly TableColumn[];
   selectedColumns?: readonly SelectedColumn[];
   onFiltersChange: (filters: Filter[]) => void;
   onToggleAdvanced?: () => void;
@@ -137,6 +138,7 @@ export const CompactFilterBar = (props: CompactFilterBarProps) => {
           allColumns={allColumns}
           tableColumns={tableColumns}
           selectedColumns={selectedColumns}
+          otherFilters={getOtherFiltersSql(filters, editingFilterIndex ?? -1, selectedColumns)}
           onAddFilter={onAddFilter}
           filter={editingFilterIndex === undefined ? undefined : filters[editingFilterIndex]}
           onClose={() => setShowPopover(false)}

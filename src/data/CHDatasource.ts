@@ -1727,38 +1727,30 @@ export class Datasource
     return `SELECT DISTINCT ${expr} FROM ${source} WHERE ${present}${filters}${inRange}${matches(expr)} LIMIT 1000${settings}`;
   }
 
+  /** Distinct values of a column, bounded like every value suggestion (see valueSuggestionSql). */
   async fetchDistinctValues(
     column: string,
     db: string,
     table: string,
-    options?: DistinctValueOptions
+    options: DistinctValueOptions = {}
   ): Promise<Array<string | number | boolean>> {
     const escapedColumn = escapeIdentifier(column);
-    if (!options) {
-      return this.fetchData(
-        `SELECT DISTINCT ${escapedColumn} FROM ${escapeIdentifier(db)}.${escapeIdentifier(table)} WHERE ${escapedColumn} IS NOT NULL LIMIT 1000`
-      );
-    }
     const rawSql = this.valueSuggestionSql(escapedColumn, `${escapedColumn} IS NOT NULL`, db, table, options);
     return this.fetchData(rawSql, options.signal);
   }
 
+  /** Distinct values of a key of a Map column, bounded like every value suggestion (see valueSuggestionSql). */
   async fetchDistinctMapValues(
     mapColumn: string,
     mapKey: string,
     db: string,
     table: string,
-    options?: DistinctValueOptions
+    options: DistinctValueOptions = {}
   ): Promise<Array<string | number | boolean>> {
     const escapedMapColumn = escapeIdentifier(mapColumn);
     const escapedMapKey = `'${escapeCHStringLiteral(mapKey)}'`;
     const expr = `${escapedMapColumn}[${escapedMapKey}]`;
     const present = `mapContains(${escapedMapColumn}, ${escapedMapKey})`;
-    if (!options) {
-      return this.fetchData(
-        `SELECT DISTINCT ${expr} FROM ${escapeIdentifier(db)}.${escapeIdentifier(table)} WHERE ${present} LIMIT 1000`
-      );
-    }
     return this.fetchData(this.valueSuggestionSql(expr, present, db, table, options), options.signal);
   }
 

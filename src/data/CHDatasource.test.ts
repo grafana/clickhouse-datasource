@@ -1730,7 +1730,7 @@ describe('ClickHouseDatasource', () => {
   });
 
   describe('distinct value suggestions', () => {
-    it('escapes identifiers for distinct column values', async () => {
+    it('escapes identifiers for distinct column values, read from a sample without a time column', async () => {
       const ds = cloneDeep(mockDatasource);
       const frame = arrayToDataFrame([{ value: 1 }, { value: 2 }]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
@@ -1739,7 +1739,9 @@ describe('ClickHouseDatasource', () => {
 
       expect(result).toEqual([1, 2]);
       const sql = spy.mock.calls[0][0].targets[0].rawSql!;
-      expect(sql).toBe('SELECT DISTINCT "some""col" FROM "db""name"."events" WHERE "some""col" IS NOT NULL LIMIT 1000');
+      expect(sql).toBe(
+        'SELECT DISTINCT __suggested FROM (SELECT "some""col" AS __suggested FROM "db""name"."events" WHERE "some""col" IS NOT NULL LIMIT 100000) WHERE 1 LIMIT 1000 SETTINGS max_execution_time=5'
+      );
     });
 
     const settings = ` SETTINGS max_execution_time=5`;
@@ -1932,7 +1934,7 @@ describe('ClickHouseDatasource', () => {
       expect(spy).toHaveBeenCalledTimes(2);
     });
 
-    it('escapes map identifiers and map key literals for distinct map values', async () => {
+    it('escapes map identifiers and map key literals for distinct map values, read from a sample without a time column', async () => {
       const ds = cloneDeep(mockDatasource);
       const frame = arrayToDataFrame([{ value: 'alice' }]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
@@ -1942,7 +1944,7 @@ describe('ClickHouseDatasource', () => {
       expect(result).toEqual(['alice']);
       const sql = spy.mock.calls[0][0].targets[0].rawSql!;
       expect(sql).toBe(
-        'SELECT DISTINCT "labels""map"[\'user\\\'s key\'] FROM "db"."events" WHERE mapContains("labels""map", \'user\\\'s key\') LIMIT 1000'
+        'SELECT DISTINCT __suggested FROM (SELECT "labels""map"[\'user\\\'s key\'] AS __suggested FROM "db"."events" WHERE mapContains("labels""map", \'user\\\'s key\') LIMIT 100000) WHERE 1 LIMIT 1000 SETTINGS max_execution_time=5'
       );
     });
   });

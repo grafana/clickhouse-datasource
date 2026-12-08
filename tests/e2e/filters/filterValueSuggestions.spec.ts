@@ -128,7 +128,13 @@ test.describe('Query builder filter value suggestions', () => {
   test('suggests the values of a JSON path through the cast the filter uses', async ({ page }) => {
     await openBuilderQuery(page, [jsonLevelFilter], 'json_events');
 
+    const lookup = page.waitForRequest(
+      (request) =>
+        request.url().includes('/api/ds/query') &&
+        (request.postData() ?? '').includes('SELECT DISTINCT attributes.`level`::Nullable(String)')
+    );
     await valueField(page, 'single').click();
+    await lookup;
     expect(await listedOptions(page)).toEqual(['error', 'info', 'warn']);
 
     await page.getByRole('option', { name: 'warn', exact: true }).click();
