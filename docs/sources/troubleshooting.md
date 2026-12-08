@@ -368,6 +368,17 @@ These errors occur when a query is sent to ClickHouse but fails during parsing o
 4. Ensure the configured user has permission to access the requested data.
 5. Test the query directly in `clickhouse-client` to isolate the issue.
 
+#### JSON or Dynamic column read fails with unsupported column type
+
+**Error message:** "clickhouse: unsupported column type" naming a JSON path or a value, or Dynamic values that read as bytes
+
+**Cause:** ClickHouse keeps some paths of a JSON column and some types of a Dynamic column in shared data. Shared data holds the paths beyond `max_dynamic_paths` and the types beyond `max_types`. A read of several parts in the order of the sorting key can produce it too. The plugin reads shared data from ClickHouse 25.6, when the user may set `output_format_native_use_flattened_dynamic_and_json_serialization`.
+
+**Solution:**
+
+1. Upgrade ClickHouse to 25.6 or later.
+2. For a read-only user, make the setting `CHANGEABLE_IN_READONLY`, as for `max_execution_time` in [ClickHouse user and permissions](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/configure/#clickhouse-user-and-permissions).
+
 #### Macro argument count error
 
 **Error messages:**
