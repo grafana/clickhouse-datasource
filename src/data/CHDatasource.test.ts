@@ -1546,6 +1546,7 @@ describe('ClickHouseDatasource', () => {
         timeColumn: 'Timestamp',
       };
       const frame = arrayToDataFrame([{ keys: 'a' }]);
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
 
       // Subquery-sampled path (free-form table) and time-bounded path (OTel
@@ -1559,7 +1560,7 @@ describe('ClickHouseDatasource', () => {
       }
     });
 
-    it('bounds the probe to the configured logs time column when target matches OTel logs table', async () => {
+    it('reads every row of the last 6 hours of the range on the configured logs time column', async () => {
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.logs = {
         defaultDatabase: 'otel',
@@ -1568,17 +1569,18 @@ describe('ClickHouseDatasource', () => {
         timeColumn: 'Timestamp',
       };
       const frame = arrayToDataFrame([{ keys: 'http.method' }]);
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
 
       await ds.fetchUniqueMapKeys('LogAttributes', 'otel', 'otel_logs');
-      const sql = spy.mock.calls[0][0].targets[0].rawSql!;
-      expect(sql).toContain(' WHERE "Timestamp" >= now() - INTERVAL 6 HOUR');
-      expect(sql).toContain('LIMIT 1000');
+      // No row cap: the table is sorted by service, so a capped read would see the keys of a few services only.
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
+        'SELECT DISTINCT arrayJoin(mapKeys("LogAttributes")) as keys FROM "otel"."otel_logs" WHERE "Timestamp" >= greatest($__fromTime, subtractHours($__toTime, 6)) AND "Timestamp" <= $__toTime LIMIT 1000'
+      );
     });
 
-    // Keys of data older than the last 6 hours, such as a past incident, were never discovered, and
-    // the window read every row in it.
-    it('reads a sample of the dashboard time range of the configured logs table', async () => {
+    // Keys of data older than the last 6 hours before now, such as a past incident, were never discovered.
+    it('sends the dashboard time range, from which the window of the configured logs table expands', async () => {
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.logs = {
         defaultDatabase: 'otel',
@@ -1586,8 +1588,10 @@ describe('ClickHouseDatasource', () => {
         otelEnabled: false,
         timeColumn: 'Timestamp',
       };
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ keys: 'k' }])] }));
-      (templateSrvMock as any).timeRange = { from: dateTime(1735689600000), to: dateTime(1735693200000) };
+      const range = { from: dateTime(1735689600000), to: dateTime(1735693200000) };
+      (templateSrvMock as any).timeRange = range;
 
       try {
         await ds.fetchUniqueMapKeys('LogAttributes', 'otel', 'otel_logs');
@@ -1595,8 +1599,30 @@ describe('ClickHouseDatasource', () => {
         delete (templateSrvMock as any).timeRange;
       }
 
-      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
-        'SELECT DISTINCT arrayJoin(mapKeys("LogAttributes")) as keys FROM (SELECT "LogAttributes" FROM "otel"."otel_logs" WHERE "Timestamp" >= fromUnixTimestamp(1735689600) AND "Timestamp" <= fromUnixTimestamp(1735693200) LIMIT 100000) LIMIT 1000'
+      expect(spy.mock.calls[0][0].range).toBe(range);
+    });
+
+    it('sends the last 6 hours as the range on a page without a time range', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ keys: 'k' }])] }));
+      delete (templateSrvMock as any).timeRange;
+
+      await ds.fetchUniqueMapKeys('labels', 'db', 'events');
+
+      const range = spy.mock.calls[0][0].range as TimeRange;
+      expect(range.to.valueOf() - range.from.valueOf()).toBe(6 * 60 * 60 * 1000);
+    });
+
+    it('treats a blank logs database as the data source default', async () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.defaultDatabase = 'otel';
+      ds.settings.jsonData.logs = { defaultTable: 'otel_logs', otelEnabled: false, timeColumn: 'Timestamp' };
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ keys: 'k' }])] }));
+
+      await ds.fetchUniqueMapKeys('LogAttributes', 'otel', 'otel_logs');
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toContain(
+        ' WHERE "Timestamp" >= greatest($__fromTime, subtractHours($__toTime, 6)) AND "Timestamp" <= $__toTime'
       );
     });
 
@@ -1615,11 +1641,12 @@ describe('ClickHouseDatasource', () => {
         otelVersion: '1.29.0',
       };
       const frame = arrayToDataFrame([{ keys: 'http.method' }]);
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
 
       await ds.fetchUniqueMapKeys('LogAttributes', 'otel', 'otel_logs');
       const sql = spy.mock.calls[0][0].targets[0].rawSql!;
-      expect(sql).toContain(' WHERE "TimestampTime" >= now() - INTERVAL 6 HOUR');
+      expect(sql).toContain(' WHERE "TimestampTime" >= greatest($__fromTime, subtractHours($__toTime, 6))');
     });
 
     it('bounds the probe to the configured trace start-time column when target matches OTel traces table', async () => {
@@ -1631,11 +1658,14 @@ describe('ClickHouseDatasource', () => {
         startTimeColumn: 'Timestamp',
       };
       const frame = arrayToDataFrame([{ keys: 'k1' }]);
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [frame] }));
 
       await ds.fetchUniqueMapKeys('SpanAttributes', 'otel', 'otel_traces');
       const sql = spy.mock.calls[0][0].targets[0].rawSql!;
-      expect(sql).toContain(' WHERE "Timestamp" >= now() - INTERVAL 6 HOUR');
+      expect(sql).toContain(
+        ' WHERE "Timestamp" >= greatest($__fromTime, subtractHours($__toTime, 6)) AND "Timestamp" <= $__toTime'
+      );
     });
 
     it('omits the predicate when the target db/table does not match either OTel config', async () => {
@@ -1698,7 +1728,7 @@ describe('ClickHouseDatasource', () => {
       );
     });
 
-    it('reads a sample of the last 6 hours of the configured logs table on a page without a time range', async () => {
+    it('reads at most a sample of the last 6 hours of the range on the configured logs table', async () => {
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.logs = {
         defaultDatabase: 'otel',
@@ -1706,38 +1736,17 @@ describe('ClickHouseDatasource', () => {
         otelEnabled: false,
         timeColumn: 'Timestamp',
       };
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValue([]);
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
 
       await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
+      // The cap bounds reading the JSON column, whose paths are costly to read.
       expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
-        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM (SELECT "JsonBody" FROM "otel"."otel_logs" WHERE "Timestamp" >= now() - INTERVAL 6 HOUR LIMIT 100000) LIMIT 1000'
+        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM (SELECT "JsonBody" FROM "otel"."otel_logs" WHERE "Timestamp" >= greatest($__fromTime, subtractHours($__toTime, 6)) AND "Timestamp" <= $__toTime LIMIT 100000) LIMIT 1000'
       );
     });
 
-    // Paths of data older than the last 6 hours, such as a past incident, were never discovered.
-    it('reads a sample of the dashboard time range of the configured logs table', async () => {
-      const ds = cloneDeep(mockDatasource);
-      ds.settings.jsonData.logs = {
-        defaultDatabase: 'otel',
-        defaultTable: 'otel_logs',
-        otelEnabled: false,
-        timeColumn: 'Timestamp',
-      };
-      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
-      (templateSrvMock as any).timeRange = { from: dateTime(1735689600000), to: dateTime(1735693200500) };
-
-      try {
-        await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
-      } finally {
-        delete (templateSrvMock as any).timeRange;
-      }
-
-      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
-        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM (SELECT "JsonBody" FROM "otel"."otel_logs" WHERE "Timestamp" >= fromUnixTimestamp(1735689600) AND "Timestamp" <= fromUnixTimestamp(1735693201) LIMIT 100000) LIMIT 1000'
-      );
-    });
-
-    it('bounds a Date time column of the configured logs table by day', async () => {
+    it('bounds a Date time column of the configured logs table by day, with no columns cached yet', async () => {
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.logs = {
         defaultDatabase: 'otel',
@@ -1750,18 +1759,12 @@ describe('ClickHouseDatasource', () => {
         { name: 'TimestampDate', type: 'Date', label: 'TimestampDate', picklistValues: [] },
         { name: 'Timestamp', type: 'DateTime64(9)', label: 'Timestamp', picklistValues: [] },
       ]);
-      await ds.getColumnsCached('otel', 'otel_logs');
       const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
-      (templateSrvMock as any).timeRange = { from: dateTime(1735725600000), to: dateTime(1735729200000) };
 
-      try {
-        await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
-      } finally {
-        delete (templateSrvMock as any).timeRange;
-      }
+      await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
 
       expect(spy.mock.calls[0][0].targets[0].rawSql).toContain(
-        'WHERE "TimestampDate" >= toDate(fromUnixTimestamp(1735725600)) AND "TimestampDate" <= toDate(fromUnixTimestamp(1735729200)) LIMIT 100000'
+        'WHERE "TimestampDate" >= toDate(greatest($__fromTime, subtractHours($__toTime, 6))) AND "TimestampDate" <= toDate($__toTime) LIMIT 100000'
       );
     });
 
@@ -2103,11 +2106,12 @@ describe('ClickHouseDatasource', () => {
         source: '(SELECT "jsonCol" FROM "table.name" LIMIT 100000)',
       },
       {
-        name: 'reads a row sample from the recent time window of the configured logs table',
+        name: 'reads a row sample of the last 6 hours of the range of the configured logs table',
         database: 'otel',
         table: 'otel_logs',
         configure: configureOtelLogs,
-        source: '(SELECT "jsonCol" FROM "otel"."otel_logs" WHERE "Timestamp" >= now() - INTERVAL 6 HOUR LIMIT 100000)',
+        source:
+          '(SELECT "jsonCol" FROM "otel"."otel_logs" WHERE "Timestamp" >= greatest($__fromTime, subtractHours($__toTime, 6)) AND "Timestamp" <= $__toTime LIMIT 100000)',
       },
     ];
 
@@ -2384,6 +2388,7 @@ describe('ClickHouseDatasource', () => {
         );
 
       const pending = ds.fetchJSONPathColumns('db_name', 'table_name', schema);
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(spyOnQuery).toHaveBeenCalledTimes(1);
 
       first.next({ data: [arrayToDataFrame([{ path: 'p', type: 'String' }])] });

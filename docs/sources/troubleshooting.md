@@ -341,7 +341,7 @@ These issues affect the query builder's schema drop-downs and the SQL editor's a
 
 **Symptoms:** After you type a `JSON` column name and a dot in the SQL editor, the suggestions list shows macros and functions but no paths from the column.
 
-**Cause:** The plugin discovers paths with `distinctJSONPathsAndTypes` over a sample of at most 100,000 rows (from the most recent 6 hours for the configured logs or traces table). The lookup returns nothing when the **Suggest Map keys and JSON paths** setting is disabled, when the ClickHouse user has no `SELECT` permission on the column, when the ClickHouse server is older than 24.9, or when the sample contains no rows. The editor does not show the failure. The ClickHouse error is in the response body of the failed `/api/ds/query` request in the browser's Network tab.
+**Cause:** The plugin discovers paths with `distinctJSONPathsAndTypes` over a sample of at most 100,000 rows. On the configured logs or traces table, the sample comes from the last 6 hours of the dashboard time range. The lookup returns nothing when the **Suggest Map keys and JSON paths** setting is disabled, when the ClickHouse user has no `SELECT` permission on the column, when the ClickHouse server is older than 24.9, or when the sample contains no rows. The editor does not show the failure. The ClickHouse error is in the response body of the failed `/api/ds/query` request in the browser's Network tab.
 
 **Solution:**
 

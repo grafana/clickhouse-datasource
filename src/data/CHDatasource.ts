@@ -179,6 +179,8 @@ export interface DistinctValueOptions {
 }
 
 const DATE_COLUMN_TYPE = /^(Nullable\()?(Date|Date32|DateTime|DateTime64)\b/;
+/** A Date or Date32 column, which holds midnight. */
+const DATE_ONLY_COLUMN_TYPE = /^(Nullable\()?Date(32)?\)?$/;
 
 function getAttributeColumnByDisplayPrefix(
   builderOptions: QueryBuilderOptions,
@@ -1422,7 +1424,7 @@ export class Datasource
     const response = await firstValueFrom(
       this.query({
         targets: [{ rawSql, format: 1, refId: 'metrics-metadata' }],
-        range: this.metricsLookupRange(),
+        range: this.lookupTimeRange(),
       } as DataQueryRequest<CHQuery>)
     );
     const error = response.errors?.[0];
@@ -1433,10 +1435,10 @@ export class Datasource
   }
 
   /**
-   * The range of the metrics editor's metadata lookups. A page without a dashboard range, such as a
-   * new alert rule, falls back to the last 6 hours, the window the discovery queries already read.
+   * The range of the editors' metadata lookups: metrics, Map keys and JSON paths. A page without a
+   * dashboard range, such as a new alert rule, falls back to the last 6 hours.
    */
-  private metricsLookupRange(): TimeRange {
+  private lookupTimeRange(): TimeRange {
     const range = (getTemplateSrv() as any).timeRange as TimeRange | undefined;
     if (range?.from && range?.to) {
       return range;
@@ -1581,22 +1583,24 @@ export class Datasource
   }
 
   /**
-   * Whether the Map-key discovery probe is enabled. Defaults to true.
-   * When false, `fetchUniqueMapKeys` resolves to an empty list and adhoc
-   * tag-key expansion skips the fan-out.
+   * Whether Map key and JSON path discovery is enabled. Defaults to true.
+   * When false, `fetchUniqueMapKeys`, `fetchUniqueJSONPaths` and
+   * `fetchPathsForJSONColumns` resolve to an empty list and adhoc tag-key
+   * expansion skips the fan-out.
    */
   private isMapKeysDiscoveryEnabled(): boolean {
     return this.settings.jsonData.enableMapKeysDiscovery ?? true;
   }
 
   /**
-   * When the (db, table) matches the configured OTel logs or traces table,
-   * returns a time-column name suitable for bounding the Map-key probe.
-   * Returns undefined for free-form tables where the plugin can't know which
-   * column is the time column — those continue to use the bare LIMIT probe.
+   * When the (db, table) matches the configured logs or traces table, returns
+   * its time column, which bounds Map key and JSON path discovery. Returns
+   * undefined for free-form tables, where the plugin can't know which column
+   * is the time column; discovery reads a row sample of them instead.
    */
   private getMapKeyProbeTimeColumn(db: string, table: string): string | undefined {
-    const logsDb = this.getDefaultLogsDatabase();
+    // A blank logs or traces database is the data source default, as in the query editors.
+    const logsDb = this.getDefaultLogsDatabase() || this.getDefaultDatabase();
     const logsTable = this.getDefaultLogsTable();
     if (logsDb === db && logsTable === table) {
       const cols = this.getDefaultLogsColumns();
@@ -1605,7 +1609,7 @@ export class Datasource
         return t;
       }
     }
-    const tracesDb = this.getDefaultTraceDatabase();
+    const tracesDb = this.getDefaultTraceDatabase() || this.getDefaultDatabase();
     const tracesTable = this.getDefaultTraceTable();
     if (tracesDb === db && tracesTable === table) {
       const cols = this.getDefaultTraceColumns();
@@ -1628,11 +1632,12 @@ export class Datasource
       return [];
     }
     const escapedColumn = escapeIdentifier(mapColumn);
+    const source = await this.discoverySource(db, table, escapedColumn, false);
     // mapKeys() rather than the `.keys` sub-column: ClickHouse's old analyzer
     // (the default before 24.3) cannot resolve sub-columns on subquery results
     // and fails with UNKNOWN_IDENTIFIER, silently breaking key discovery.
-    const rawSql = `SELECT DISTINCT arrayJoin(mapKeys(${escapedColumn})) as keys FROM ${this.discoverySource(db, table, escapedColumn)} LIMIT 1000`;
-    return this.fetchData(rawSql);
+    const rawSql = `SELECT DISTINCT arrayJoin(mapKeys(${escapedColumn})) as keys FROM ${source} LIMIT 1000`;
+    return this.fetchDiscoveryData(rawSql);
   }
 
   /**
@@ -1648,43 +1653,47 @@ export class Datasource
       ? `arrayJoin(${escapeIdentifier(keysColumn)})`
       : `arrayJoin(JSONAllPaths(${escapeIdentifier(jsonColumn)}))`;
     const projected = keysColumn ? escapeIdentifier(keysColumn) : escapeIdentifier(jsonColumn);
-    const rawSql = `SELECT DISTINCT ${pathExpr} as path FROM ${this.discoverySource(db, table, projected)} LIMIT 1000`;
-    return this.fetchData(rawSql);
+    // A keys column is a plain array, cheap to read whole; JSONAllPaths reads the JSON column.
+    const source = await this.discoverySource(db, table, projected, !keysColumn);
+    const rawSql = `SELECT DISTINCT ${pathExpr} as path FROM ${source} LIMIT 1000`;
+    return this.fetchDiscoveryData(rawSql);
   }
 
   /**
-   * The rows that Map key and JSON path discovery reads, as a FROM source: at most
-   * MAP_KEY_PROBE_ROW_SAMPLE rows of `projected`. On the configured logs or traces table they come from
-   * the dashboard time range on its time column, so the keys are those of the data on screen and
-   * ClickHouse can skip the parts outside the range (#1843). A bare `LIMIT 1000` does not bound
-   * `DISTINCT arrayJoin(...)` when there are fewer than 1000 distinct keys, the usual case, because
-   * DISTINCT reads every row before the limit applies.
+   * The rows that Map key and JSON path discovery reads, as a FROM source. On the configured logs or
+   * traces table, the rows of the last 6 hours of the dashboard time range on its time column, the
+   * window the metric lookups read: a past incident has its keys, and ClickHouse can skip the parts
+   * outside the window (#1843). `capped` reads at most MAP_KEY_PROBE_ROW_SAMPLE of them, for the paths
+   * of JSON columns, which are costly to read. On any other table, where the time column is unknown, a
+   * sample of MAP_KEY_PROBE_ROW_SAMPLE rows: a bare `LIMIT 1000` does not bound `DISTINCT arrayJoin(...)`
+   * when there are fewer than 1000 distinct keys, the usual case, because DISTINCT reads every row first.
    */
-  private discoverySource(database: string | undefined, table: string, projected: string): string {
+  private async discoverySource(
+    database: string | undefined,
+    table: string,
+    projected: string,
+    capped: boolean
+  ): Promise<string> {
     const tableIdentifier = getTableIdentifier(database ?? '', table);
     const timeColumn = database ? this.getMapKeyProbeTimeColumn(database, table) : undefined;
-    const timeColumnType = timeColumn
-      ? this.getCachedColumns(database, table)?.find((c) => c.name === timeColumn)?.type
-      : undefined;
-    const inRange = timeColumn ? ` WHERE ${this.timeRangeCondition(timeColumn, timeColumnType)}` : '';
-    return `(SELECT ${projected} FROM ${tableIdentifier}${inRange} LIMIT ${MAP_KEY_PROBE_ROW_SAMPLE})`;
+    if (!timeColumn) {
+      return `(SELECT ${projected} FROM ${tableIdentifier} LIMIT ${MAP_KEY_PROBE_ROW_SAMPLE})`;
+    }
+    // A Date column holds midnight, so it compares by day.
+    const columns = await this.getColumnsCached(database, table).catch((): TableColumn[] => []);
+    const holdsDates = DATE_ONLY_COLUMN_TYPE.test(columns.find((c) => c.name === timeColumn)?.type || '');
+    const bound = holdsDates ? (t: string) => `toDate(${t})` : (t: string) => t;
+    const tc = escapeIdentifier(timeColumn);
+    // The macros expand from the range fetchDiscoveryData sends.
+    const window = `${tc} >= ${bound('greatest($__fromTime, subtractHours($__toTime, 6))')} AND ${tc} <= ${bound('$__toTime')}`;
+    return capped
+      ? `(SELECT ${projected} FROM ${tableIdentifier} WHERE ${window} LIMIT ${MAP_KEY_PROBE_ROW_SAMPLE})`
+      : `${tableIdentifier} WHERE ${window}`;
   }
 
-  /**
-   * `timeColumn` within the dashboard time range, or within the last 6 hours on a page without one.
-   * A Date column compares at midnight, so it is bounded by day.
-   */
-  private timeRangeCondition(timeColumn: string, timeColumnType?: string): string {
-    const tc = escapeIdentifier(timeColumn);
-    const bound = /^(Nullable\()?Date(32)?\)?$/.test(timeColumnType || '')
-      ? (t: string) => `toDate(${t})`
-      : (t: string) => t;
-    const range = (getTemplateSrv() as any).timeRange;
-    const fromMs = Number(range?.from?.valueOf?.());
-    const toMs = Number(range?.to?.valueOf?.());
-    return Number.isFinite(fromMs) && Number.isFinite(toMs)
-      ? `${tc} >= ${bound(`fromUnixTimestamp(${Math.floor(fromMs / 1000)})`)} AND ${tc} <= ${bound(`fromUnixTimestamp(${Math.ceil(toMs / 1000)})`)}`
-      : `${tc} >= ${bound(`now() - ${ADHOC_PROBE_TIME_WINDOW}`)}`;
+  /** Runs a discovery query with the lookup range, from which the time macros of discoverySource expand. */
+  private async fetchDiscoveryData(rawSql: string) {
+    return this.values(await this.runQuery({ rawSql }, { range: this.lookupTimeRange() }));
   }
 
   /**
@@ -1714,7 +1723,16 @@ export class Datasource
       return `SELECT DISTINCT __suggested FROM (${sample}) WHERE 1${matches('__suggested')} LIMIT 1000${settings}`;
     }
 
-    const inRange = ` AND ${this.timeRangeCondition(timeColumn, timeColumnType)}`;
+    const tc = escapeIdentifier(timeColumn);
+    // A Date column compares at midnight, so bound it by day.
+    const bound = DATE_ONLY_COLUMN_TYPE.test(timeColumnType || '') ? (t: string) => `toDate(${t})` : (t: string) => t;
+    const range = (getTemplateSrv() as any).timeRange;
+    const fromMs = Number(range?.from?.valueOf?.());
+    const toMs = Number(range?.to?.valueOf?.());
+    const inRange =
+      Number.isFinite(fromMs) && Number.isFinite(toMs)
+        ? ` AND ${tc} >= ${bound(`fromUnixTimestamp(${Math.floor(fromMs / 1000)})`)} AND ${tc} <= ${bound(`fromUnixTimestamp(${Math.ceil(toMs / 1000)})`)}`
+        : ` AND ${tc} >= ${bound(`now() - ${ADHOC_PROBE_TIME_WINDOW}`)}`;
     return `SELECT DISTINCT ${expr} FROM ${source} WHERE ${present}${filters}${inRange}${matches(expr)} LIMIT 1000${settings}`;
   }
 
@@ -1817,11 +1835,11 @@ export class Datasource
       return [];
     }
     const column = escapeIdentifier(jsonColumnName);
-    const source = this.discoverySource(database, table, column);
+    const source = await this.discoverySource(database, table, column, true);
     // Scalar output columns only: schema probes run without a query format, and
     // the backend's time-series conversion nulls out an Array(String) column.
     const rawSql = `SELECT tupleElement(pt, 1) AS path, if(length(tupleElement(pt, 2)) = 1, tupleElement(pt, 2)[1], 'Dynamic') AS type FROM (SELECT arrayJoin(distinctJSONPathsAndTypes(${column})) AS pt FROM ${source}) LIMIT ${JSON_PATH_SUGGESTION_LIMIT}`;
-    const frame = await this.runQuery({ rawSql });
+    const frame = await this.runQuery({ rawSql }, { range: this.lookupTimeRange() });
     const paths: unknown[] = frame.fields.find((f) => f.name === 'path')?.values ?? [];
     const types: unknown[] = frame.fields.find((f) => f.name === 'type')?.values ?? [];
     return paths.flatMap((path, i) => {
