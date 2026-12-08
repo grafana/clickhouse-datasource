@@ -115,28 +115,34 @@ export const withDatasourceUid = (options: QueryBuilderOptions, datasourceUid: s
 /**
  * True when two sets of options match apart from the recorded owning data source. Explore records
  * the owner on queries the editor builds, so comparing a query against freshly built defaults must
- * not count it. Keys that hold `undefined` count as absent: Grafana stores queries as JSON, so a
- * query it hands back has lost them while freshly built defaults still carry them (for example
- * `meta.otelVersion` without OTel, or the `type` of a configured role column).
+ * not count it.
  */
 export const isSameQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOptions): boolean => {
-  const asStored = (options: QueryBuilderOptions): QueryBuilderOptions => {
-    const stored: QueryBuilderOptions = JSON.parse(JSON.stringify(options));
-    if (stored.meta?.datasourceUid === undefined) {
-      return stored;
+  const withoutOwner = (options: QueryBuilderOptions): QueryBuilderOptions => {
+    if (options.meta?.datasourceUid === undefined) {
+      return options;
     }
-    const { datasourceUid: discardedDatasourceUid, ...meta } = stored.meta;
+    const { datasourceUid: discardedDatasourceUid, ...meta } = options.meta;
     void discardedDatasourceUid;
     // A meta that only held the owner compares like no meta at all.
     if (Object.keys(meta).length === 0) {
-      const { meta: discardedMeta, ...rest } = stored;
+      const { meta: discardedMeta, ...rest } = options;
       void discardedMeta;
       return rest;
     }
-    return { ...stored, meta };
+    return { ...options, meta };
   };
-  return isEqual(asStored(a), asStored(b));
+  return isEqual(withoutOwner(a), withoutOwner(b));
 };
+
+/**
+ * True when two sets of options match as JSON, apart from the recorded owning data source. A query
+ * that Grafana hands back from the Explore URL or a saved dashboard is a JSON copy, which has lost the
+ * keys that hold `undefined`, such as `meta.otelVersion` without OTel, while the options the editor
+ * sent still have them.
+ */
+export const isSameStoredQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOptions): boolean =>
+  isSameQueryOptions(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
 
 /**
  * True when a logs or traces builder query was carried over from another data source and does

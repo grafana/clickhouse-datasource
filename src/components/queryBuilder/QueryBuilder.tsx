@@ -56,6 +56,14 @@ import { CompactAdvanced } from './CompactAdvanced';
 import { MinIntervalEditor } from 'components/MinIntervalEditor';
 import { MetricsQueryEditor } from './metrics/MetricsQueryEditor';
 
+/**
+ * The last run of a panel or Explore pane, as the editor of one of its queries sees it: `waiting` while
+ * nothing has tried to run, so the next run takes the query as it is then; `started` while a run has not
+ * reported the queries it ran, or once it ran none; `ran` with the SQL it ran for the query, or none when
+ * it did not run the query.
+ */
+export type LastRun = { status: 'waiting' } | { status: 'started' } | { status: 'ran'; sql?: string };
+
 interface QueryBuilderProps {
   app: CoreApp | undefined;
   builderOptions: QueryBuilderOptions;
@@ -64,6 +72,8 @@ interface QueryBuilderProps {
   generatedSql: string;
   minInterval?: string;
   range?: TimeRange;
+  /** The last run of the panel or Explore pane, once one has reported. */
+  lastRun?: LastRun;
   onQueryChange?: (builderOptions: QueryBuilderOptions) => void;
   onEditAsSql?: (builderOptions: QueryBuilderOptions) => void;
   onMinIntervalChange?: (minInterval: string) => void;
@@ -79,6 +89,7 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
     generatedSql,
     minInterval,
     range,
+    lastRun,
     onQueryChange,
     onEditAsSql,
     onMinIntervalChange,
@@ -178,6 +189,8 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
           signalType={signalType}
           isCarriedOver={isCarriedOver}
           minInterval={minInterval}
+          isExplore={app === CoreApp.Explore}
+          lastRun={lastRun}
           onQueryChange={onQueryChange}
           onEditAsSql={onEditAsSql}
           onMinIntervalChange={onMinIntervalChange}
@@ -267,6 +280,9 @@ interface CompactQueryEditorProps {
   /** The query was carried over from another data source and is converted for this one. */
   isCarriedOver: boolean;
   minInterval?: string;
+  isExplore: boolean;
+  /** The last run of the panel or Explore pane, once one has reported. */
+  lastRun?: LastRun;
   onQueryChange?: (builderOptions: QueryBuilderOptions) => void;
   onEditAsSql?: (builderOptions: QueryBuilderOptions) => void;
   onMinIntervalChange?: (minInterval: string) => void;
@@ -282,6 +298,8 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
     signalType,
     isCarriedOver,
     minInterval,
+    isExplore,
+    lastRun,
     onQueryChange,
     onEditAsSql,
     onMinIntervalChange,
@@ -306,6 +324,7 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
   const lastInitializationKey = useRef<string>();
   const onQueryChangeRef = useRef(onQueryChange);
   const onRunQueryRef = useRef(onRunQuery);
+  const lastRunRef = useRef(lastRun);
   const locationOptions = needsInitialization ? baseDefaults : builderOptions;
   const allColumns = useColumns(datasource, locationOptions.database, locationOptions.table);
   const tableColumnNames = useMemo(() => allColumns.map((column) => column.name), [allColumns]);
@@ -313,7 +332,8 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
   useEffect(() => {
     onQueryChangeRef.current = onQueryChange;
     onRunQueryRef.current = onRunQuery;
-  }, [onQueryChange, onRunQuery]);
+    lastRunRef.current = lastRun;
+  }, [onQueryChange, onRunQuery, lastRun]);
 
   // Converting a carried-over query checks its filters against this table's columns. They are
   // fetched here rather than read from useColumns, which swallows a failed fetch and never
@@ -348,13 +368,13 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
     };
   }, [builderOptions, builderOptionsDispatch, datasource, isCarriedOver, signalType, targetDatabase, targetTable]);
 
-  // Explore runs the defaults built before the table's columns arrive, and those cannot use the
-  // columns yet: the "auto (latest)" OTel schema falls back to the newest one, which filters on
-  // the wrong time column of an older table, and a non-OTel table has no Time, Message or Level
-  // column until the name heuristics below fill them. The SQL of that early query is kept while
-  // the columns are missing. When the column-based defaults change the query, it runs again once
-  // they are applied; otherwise the results stay those of the early query, or none when it had
-  // no SQL, until the user runs it.
+  // A fresh Explore pane runs the defaults built before the table's columns arrive, and those cannot
+  // use the columns yet: the "auto (latest)" OTel schema falls back to the newest one, which filters
+  // on the wrong time column of an older table, and without configured roles a non-OTel table has no
+  // Time, Message or Level column until the name heuristics below fill them. The SQL of that early
+  // query is kept while the columns are missing. When the column-based defaults change the query in
+  // Explore, the query runs again once they are applied if the pane may have run the early SQL: its
+  // last run ran it, or has not reported what it ran. Otherwise the query waits for the user.
   const sqlBeforeColumns = useRef<string>();
   const rerunUnlessSql = useRef<string>();
   // Declared before the Effects that dispatch the column-based defaults, so it reads builderOptions
@@ -365,11 +385,14 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
       return;
     }
     rerunUnlessSql.current = undefined;
-    if (generateSql(builderOptions) !== sqlBefore) {
+    const lastRun = lastRunRef.current;
+    const mayHaveRunEarlySql =
+      lastRun?.status === 'started' || (lastRun?.status === 'ran' && lastRun.sql === sqlBefore);
+    if (isExplore && mayHaveRunEarlySql && generateSql(builderOptions) !== sqlBefore) {
       onQueryChangeRef.current?.(builderOptions);
       onRunQueryRef.current?.();
     }
-  }, [builderOptions]);
+  }, [builderOptions, isExplore]);
   useEffect(() => {
     if (!needsInitialization || isCarriedOver) {
       sqlBeforeColumns.current = undefined;
