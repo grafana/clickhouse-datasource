@@ -166,7 +166,8 @@ func TestMergeOpenTelemetryLabels(t *testing.T) {
 			require.NoError(t, json.Unmarshal(labelValue.(json.RawMessage), &labelsMap))
 			return labelsMap
 		}
-		assert.Equal(t, map[string]any{"Tags": []any{"a", "b"}}, labelsAt(0))
+		// An array is its JSON text, as Grafana shows it.
+		assert.Equal(t, map[string]any{"Tags": `["a","b"]`}, labelsAt(0))
 		assert.Equal(t, map[string]any{"Tags": "plain"}, labelsAt(1))
 		assert.Equal(t, map[string]any{"Tags": float64(42)}, labelsAt(2))
 		assert.Equal(t, map[string]any{"Tags.k": "v"}, labelsAt(3))
@@ -195,6 +196,69 @@ func TestMergeOpenTelemetryLabels(t *testing.T) {
 		require.NoError(t, json.Unmarshal(labelValue.(json.RawMessage), &labelsMap))
 		assert.Equal(t, map[string]any{"LogAttributes.foo": "bar"}, labelsMap)
 	})
+}
+
+func TestMergeOpenTelemetryLabelsKeepsIntegerDigits(t *testing.T) {
+	frame := &data.Frame{
+		Fields: []*data.Field{
+			data.NewField("JsonBody", nil, []json.RawMessage{json.RawMessage(
+				`{"id":9007199254740993,"negative":-9007199254740993,"max":18446744073709551615,"count":42,"ratio":1.5,"large":1e300,"ids":[9007199254740993,1]}`,
+			)}),
+		},
+	}
+
+	err := mergeOpenTelemetryLabels(frame, []string{"JsonBody"}, nil)
+	require.NoError(t, err)
+
+	labelValue, _ := frame.Fields[0].ConcreteAt(0)
+	assert.JSONEq(t, `{
+		"JsonBody.id": "9007199254740993",
+		"JsonBody.negative": "-9007199254740993",
+		"JsonBody.max": "18446744073709551615",
+		"JsonBody.count": 42,
+		"JsonBody.ratio": 1.5,
+		"JsonBody.large": 1e300,
+		"JsonBody.ids": "[9007199254740993,1]"
+	}`, string(labelValue.(json.RawMessage)))
+}
+
+func TestMergeOpenTelemetryLabelsKeepsTextAfterTheValueWhole(t *testing.T) {
+	frame := &data.Frame{
+		Fields: []*data.Field{
+			data.NewField("JsonBody", nil, []json.RawMessage{json.RawMessage(`{"a":1} {"b":2}`)}),
+		},
+	}
+
+	err := mergeOpenTelemetryLabels(frame, []string{"JsonBody"}, nil)
+	require.NoError(t, err)
+
+	labelValue, _ := frame.Fields[0].ConcreteAt(0)
+	assert.JSONEq(t, `{"JsonBody": "{\"a\":1} {\"b\":2}"}`, string(labelValue.(json.RawMessage)))
+}
+
+func TestLabelValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  any
+	}{
+		{name: "an integer a float64 holds exactly", value: json.Number("9007199254740992"), want: json.Number("9007199254740992")},
+		{name: "a negative integer a float64 holds exactly", value: json.Number("-9007199254740992"), want: json.Number("-9007199254740992")},
+		{name: "an integer beyond 2^53", value: json.Number("9007199254740993"), want: "9007199254740993"},
+		{name: "an integer below -2^53", value: json.Number("-9007199254740993"), want: "-9007199254740993"},
+		{name: "an integer beyond int64", value: json.Number("18446744073709551615"), want: "18446744073709551615"},
+		{name: "a fraction", value: json.Number("1.5"), want: json.Number("1.5")},
+		{name: "an exponent", value: json.Number("9.007199254740993e15"), want: json.Number("9.007199254740993e15")},
+		{name: "an array, as its JSON text", value: []any{json.Number("9007199254740993"), json.Number("1")}, want: "[9007199254740993,1]"},
+		{name: "an array with HTML characters", value: []any{"<a&b>"}, want: `["<a&b>"]`},
+		{name: "a string", value: "9007199254740993", want: "9007199254740993"},
+		{name: "a boolean", value: true, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, labelValue(tt.value))
+		})
+	}
 }
 
 func TestIsExcludedPath(t *testing.T) {
