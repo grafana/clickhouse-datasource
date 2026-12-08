@@ -1,5 +1,5 @@
 import { expect, test, ExplorePage } from '@grafana/plugin-e2e';
-import { Page } from '@playwright/test';
+import { Page, Request } from '@playwright/test';
 import { createTestDataSources, deleteTestDataSources, TestDataSource } from './helpers/datasources';
 import { DATASOURCE_UID } from './helpers/env';
 
@@ -482,6 +482,25 @@ const COLUMNS_BY_NAME_DATASOURCE: TestDataSource = {
   },
 };
 
+// Use OTel on auto, on a table that still has TimestampTime (tests/fixtures/otel_logs_v0150.sql):
+// the OTel schema entry is detected from the table's columns, so the query built before they load
+// uses the entry without TimestampTime and filters on Timestamp, which the table is not sorted by.
+const OTEL_AUTO_DATASOURCE: TestDataSource = {
+  uid: 'clickhouse-e2e-logs-columns-otel-auto',
+  name: 'ClickHouse Logs Columns OTel auto (e2e)',
+  jsonData: {
+    database: 'e2e_test',
+    configMode: 'single-table',
+    signalType: 'logs',
+    logs: {
+      defaultDatabase: 'e2e_test',
+      defaultTable: 'otel_logs_v150',
+      otelEnabled: true,
+      otelVersion: 'latest',
+    },
+  },
+};
+
 test.describe('Compact logs query built from the table columns', () => {
   test.describe.configure({ mode: 'serial' });
 
@@ -489,21 +508,21 @@ test.describe('Compact logs query built from the table columns', () => {
     if (isCloudRun) {
       return;
     }
-    await deleteTestDataSources([COLUMNS_BY_NAME_DATASOURCE]);
-    await createTestDataSources([COLUMNS_BY_NAME_DATASOURCE]);
+    await deleteTestDataSources([COLUMNS_BY_NAME_DATASOURCE, OTEL_AUTO_DATASOURCE]);
+    await createTestDataSources([COLUMNS_BY_NAME_DATASOURCE, OTEL_AUTO_DATASOURCE]);
   });
 
   test.afterAll(async () => {
     if (isCloudRun) {
       return;
     }
-    await deleteTestDataSources([COLUMNS_BY_NAME_DATASOURCE]);
+    await deleteTestDataSources([COLUMNS_BY_NAME_DATASOURCE, OTEL_AUTO_DATASOURCE]);
   });
 
   test.beforeEach(() => {
     test.skip(
       isCloudRun,
-      'Depends on the local e2e_test.json_events fixture (tests/fixtures/seed.sql) loaded via the e2e-data-loader Docker service, which is not available on Cloud.'
+      'Depends on the local e2e_test.json_events and e2e_test.otel_logs_v150 fixtures (tests/fixtures/seed.sql, otel_logs_v0150.sql) loaded via the e2e-data-loader Docker service, which is not available on Cloud.'
     );
   });
 
@@ -516,7 +535,32 @@ test.describe('Compact logs query built from the table columns', () => {
     await expect(page.getByText('login succeeded').first()).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText('The Logs visualization requires a time field')).toHaveCount(0);
   });
+
+  test('filters the logs and their volume on TimestampTime when Use OTel detects the schema', async ({ page }) => {
+    const logsOnTimestampTime = page.waitForRequest(
+      (request) => querySql(request, 'A').includes('TimestampTime >= $__fromTime'),
+      { timeout: 15_000 }
+    );
+    const volumeOnTimestampTime = page.waitForRequest(
+      (request) => querySql(request, 'log-volume-A').includes('toDateTime("TimestampTime")'),
+      { timeout: 15_000 }
+    );
+    await page.goto(freshExploreUrl(OTEL_AUTO_DATASOURCE.uid));
+
+    await logsOnTimestampTime;
+    await volumeOnTimestampTime;
+    await expect(page.getByText('payment declined').first()).toBeVisible({ timeout: 15_000 });
+  });
 });
+
+// The SQL of the query with this refId in an /api/ds/query request, or '' for any other request.
+function querySql(request: Request, refId: string): string {
+  if (request.method() !== 'POST' || !request.url().includes('/api/ds/query')) {
+    return '';
+  }
+  const queries: Array<{ refId?: string; rawSql?: string }> = request.postDataJSON()?.queries ?? [];
+  return queries.find((query) => query.refId === refId)?.rawSql ?? '';
+}
 
 // Explore as it opens for a data source before anything is typed: the query has no editor type, so
 // the compact view builds its defaults and Explore runs them.
