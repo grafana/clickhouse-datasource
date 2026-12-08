@@ -2,7 +2,7 @@
 -- `TimestampTime`: the clickhouseexporter layout before v0.151.0, which matches the
 -- plugin's 1.2.9 OTel schema entry. With Use OTel on auto, the schema entry is detected
 -- from the table's columns, so the query built before the columns load uses the other
--- entry and filters on `Timestamp`. The e2e test (tests/e2e/logsColumns.spec.ts) checks
+-- entry and filters on `Timestamp`. The e2e test (tests/e2e/editor/compactMode.spec.ts) checks
 -- that the query Explore shows filters on `TimestampTime`, the column the table is
 -- sorted and partitioned by.
 
