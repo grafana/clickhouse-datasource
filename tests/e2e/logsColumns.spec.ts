@@ -540,6 +540,27 @@ test.describe('Typed JSON body derived from a mixed text and JSON body', () => {
     const values = (await page.getByRole('option').allInnerTexts()).map((text) => text.trim()).sort();
     expect(values).toEqual(['DELETE', 'GET', 'POST']);
   });
+
+  // The values of a plain or Map column were looked up with an unbounded query on every open.
+  test('suggests the values of a plain column from the time range', async ({ page, explorePage }) => {
+    await page.goto(exploreUrl(JSON_BODY_DATASOURCE.uid));
+    await runCompactLogsQuery(page, explorePage);
+
+    const lookup = page.waitForRequest((request) => requestSql(request).includes('SELECT DISTINCT "ServiceName"'));
+    await page.getByRole('button', { name: 'Add filter' }).click();
+    await page.getByPlaceholder('Select column...').click();
+    await page.keyboard.type('ServiceName');
+    await page
+      .getByRole('option', { name: /^ServiceName/ })
+      .first()
+      .click();
+    await page.getByPlaceholder('Type or select...').last().click();
+
+    expect(requestSql(await lookup)).toContain(
+      `"TimestampTime" >= fromUnixTimestamp(${Date.parse(FIXTURE_FROM_ISO) / 1000}) AND "TimestampTime" <= fromUnixTimestamp(${Date.parse(FIXTURE_TO_ISO) / 1000})`
+    );
+    await expect(page.getByRole('option', { name: 'edge', exact: true })).toBeVisible();
+  });
 });
 
 /** Opens the compact view's Add filter on a path of a JSON column and opens its value field. */
