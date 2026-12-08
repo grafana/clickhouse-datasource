@@ -2,6 +2,7 @@ import {
   AggregateType,
   BuilderMode,
   ColumnHint,
+  Filter,
   FilterOperator,
   OrderByDirection,
   QueryBuilderOptions,
@@ -1611,7 +1612,72 @@ describe('getFilters', () => {
       ],
     } as QueryBuilderOptions;
     const sql = _testExports.getFilters(options);
-    expect(sql).toEqual("( LogAttributes.`level`::Nullable(String) NOT IN ('debug', 'trace') )");
+    expect(sql).toEqual("( ifNull(LogAttributes.`level`::Nullable(String), '') NOT IN ('debug', 'trace') )");
+  });
+
+  // A row without the path reads NULL there, which a negated comparison reads as an empty value, as a
+  // Map key or a typed path does.
+  describe('a negated filter on a JSON path reads a missing path as an empty value', () => {
+    const jsonFilter = (operator: FilterOperator, value: string | string[]) =>
+      ({
+        condition: 'AND',
+        filterType: 'custom',
+        key: 'attributes',
+        mapKey: 'level',
+        operator,
+        type: 'JSON',
+        value,
+      }) as Filter;
+    const path = 'attributes.`level`::Nullable(String)';
+    const orEmpty = `ifNull(${path}, '')`;
+
+    it.each([
+      [FilterOperator.NotEquals, 'error', `( ${orEmpty} != 'error' )`],
+      // Like a Map key or a typed path, a row without the path does not pass `!= ''`.
+      [FilterOperator.NotEquals, '', `( ${orEmpty} != '' )`],
+      [FilterOperator.NotLike, 'err', `( NOT ( ${orEmpty} LIKE '%err%' ) )`],
+      [FilterOperator.NotILike, 'err', `( NOT ( ${orEmpty} ILIKE '%err%' ) )`],
+      [FilterOperator.NotIn, ['error', 'warn'], `( ${orEmpty} NOT IN ('error', 'warn') )`],
+    ])('%s %j', (operator, value, expected) => {
+      expect(_testExports.getFilters({ filters: [jsonFilter(operator, value)] } as QueryBuilderOptions)).toEqual(
+        expected
+      );
+    });
+
+    it.each([
+      [FilterOperator.Equals, 'error', `( ${path} = 'error' )`],
+      [FilterOperator.Like, 'err', `( ${path} LIKE '%err%' )`],
+      [FilterOperator.In, ['error', 'warn'], `( ${path} IN ('error', 'warn') )`],
+      [FilterOperator.IsNull, '', `( ${path} IS NULL )`],
+      [FilterOperator.IsNotNull, '', `( ${path} IS NOT NULL )`],
+    ])('leaves %s alone', (operator, value, expected) => {
+      expect(_testExports.getFilters({ filters: [jsonFilter(operator, value)] } as QueryBuilderOptions)).toEqual(
+        expected
+      );
+    });
+
+    it('leaves a negated filter on a Map key alone, whose missing key holds an empty value', () => {
+      const mapFilter = { ...jsonFilter(FilterOperator.NotEquals, 'error'), type: 'Map(String, String)' } as Filter;
+      expect(_testExports.getFilters({ filters: [mapFilter] } as QueryBuilderOptions)).toEqual(
+        "( attributes['level'] != 'error' )"
+      );
+    });
+
+    it('keeps the condition that joins it to the other filters', () => {
+      const service = {
+        condition: 'AND',
+        filterType: 'custom',
+        key: 'service',
+        operator: FilterOperator.Equals,
+        type: 'String',
+        value: 'api',
+      } as Filter;
+      expect(
+        _testExports.getFilters({
+          filters: [service, jsonFilter(FilterOperator.NotEquals, 'error')],
+        } as QueryBuilderOptions)
+      ).toEqual(`( service = 'api' ) AND ( ${orEmpty} != 'error' )`);
+    });
   });
 
   it('generates LIKE clause for JSON mapKey filter', () => {

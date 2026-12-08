@@ -793,6 +793,34 @@ describe('AdHocManager', () => {
       expect(val).toContain("ResourceAttributes.`level`::Nullable(String) = \\'error\\'");
     });
 
+    // As in the query builder, a negated comparison reads a missing path as an empty value, as a Map
+    // key or a typed path does, so the filter keeps a row without the path.
+    it.each([
+      ['!=', { value: 'error' }, "ifNull(ResourceAttributes.`level`::Nullable(String), \\'\\') != \\'error\\'"],
+      [
+        '!=|',
+        { value: '', values: ['error', 'warn'] },
+        "ifNull(ResourceAttributes.`level`::Nullable(String), \\'\\') NOT IN (\\'error\\', \\'warn\\')",
+      ],
+    ])('reads a missing JSON path as an empty value for %s', (operator, value, expected) => {
+      const ahm = new AdHocFilter();
+      const val = ahm.apply('SELECT * FROM otel_logs', [
+        { key: 'ResourceAttributes.`level`', operator, ...value },
+      ] as AdHocVariableFilter[]);
+      expect(val).toContain(expected);
+    });
+
+    it('leaves = on a JSON path and != on a Map key alone', () => {
+      const ahm = new AdHocFilter();
+      const val = ahm.apply('SELECT * FROM otel_logs', [
+        { key: 'ResourceAttributes.`level`', operator: '=', value: 'error' },
+        { key: "LogAttributes['level']", operator: '!=', value: 'error' },
+      ] as AdHocVariableFilter[]);
+      expect(val).toContain("ResourceAttributes.`level`::Nullable(String) = \\'error\\'");
+      expect(val).toContain("LogAttributes[\\'level\\'] != \\'error\\'");
+      expect(val).not.toContain('ifNull');
+    });
+
     it('escapes a quote in a JSON path segment for the outer filter string', () => {
       // The rendered access is embedded inside the single-quoted
       // additional_table_filters string, so a `'` in a path segment must be
