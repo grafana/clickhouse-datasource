@@ -1576,6 +1576,30 @@ describe('ClickHouseDatasource', () => {
       expect(sql).toContain('LIMIT 1000');
     });
 
+    // Keys of data older than the last 6 hours, such as a past incident, were never discovered, and
+    // the window read every row in it.
+    it('reads a sample of the dashboard time range of the configured logs table', async () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.logs = {
+        defaultDatabase: 'otel',
+        defaultTable: 'otel_logs',
+        otelEnabled: false,
+        timeColumn: 'Timestamp',
+      };
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ keys: 'k' }])] }));
+      (templateSrvMock as any).timeRange = { from: dateTime(1735689600000), to: dateTime(1735693200000) };
+
+      try {
+        await ds.fetchUniqueMapKeys('LogAttributes', 'otel', 'otel_logs');
+      } finally {
+        delete (templateSrvMock as any).timeRange;
+      }
+
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
+        'SELECT DISTINCT arrayJoin(mapKeys("LogAttributes")) as keys FROM (SELECT "LogAttributes" FROM "otel"."otel_logs" WHERE "Timestamp" >= fromUnixTimestamp(1735689600) AND "Timestamp" <= fromUnixTimestamp(1735693200) LIMIT 100000) LIMIT 1000'
+      );
+    });
+
     it('bounds the probe via the OTel canon column map when otelEnabled is true', async () => {
       // When otelEnabled flips on, getDefaultLogsColumns() returns the OTel
       // version's logColumnMap instead of the manually configured columns.
@@ -1674,7 +1698,7 @@ describe('ClickHouseDatasource', () => {
       );
     });
 
-    it('bounds the probe to the configured logs time column when the target is the logs table', async () => {
+    it('reads a sample of the last 6 hours of the configured logs table on a page without a time range', async () => {
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.logs = {
         defaultDatabase: 'otel',
@@ -1686,7 +1710,58 @@ describe('ClickHouseDatasource', () => {
 
       await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
       expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
-        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM "otel"."otel_logs" WHERE "Timestamp" >= now() - INTERVAL 6 HOUR LIMIT 1000'
+        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM (SELECT "JsonBody" FROM "otel"."otel_logs" WHERE "Timestamp" >= now() - INTERVAL 6 HOUR LIMIT 100000) LIMIT 1000'
+      );
+    });
+
+    // Paths of data older than the last 6 hours, such as a past incident, were never discovered.
+    it('reads a sample of the dashboard time range of the configured logs table', async () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.logs = {
+        defaultDatabase: 'otel',
+        defaultTable: 'otel_logs',
+        otelEnabled: false,
+        timeColumn: 'Timestamp',
+      };
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
+      (templateSrvMock as any).timeRange = { from: dateTime(1735689600000), to: dateTime(1735693200500) };
+
+      try {
+        await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
+      } finally {
+        delete (templateSrvMock as any).timeRange;
+      }
+
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toBe(
+        'SELECT DISTINCT arrayJoin(JSONAllPaths("JsonBody")) as path FROM (SELECT "JsonBody" FROM "otel"."otel_logs" WHERE "Timestamp" >= fromUnixTimestamp(1735689600) AND "Timestamp" <= fromUnixTimestamp(1735693201) LIMIT 100000) LIMIT 1000'
+      );
+    });
+
+    it('bounds a Date time column of the configured logs table by day', async () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.logs = {
+        defaultDatabase: 'otel',
+        defaultTable: 'otel_logs',
+        otelEnabled: false,
+        timeColumn: 'Timestamp',
+        filterTimeColumn: 'TimestampDate',
+      };
+      jest.spyOn(ds, 'fetchColumns').mockResolvedValueOnce([
+        { name: 'TimestampDate', type: 'Date', label: 'TimestampDate', picklistValues: [] },
+        { name: 'Timestamp', type: 'DateTime64(9)', label: 'Timestamp', picklistValues: [] },
+      ]);
+      await ds.getColumnsCached('otel', 'otel_logs');
+      const spy = jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [arrayToDataFrame([{ path: 'a' }])] }));
+      (templateSrvMock as any).timeRange = { from: dateTime(1735725600000), to: dateTime(1735729200000) };
+
+      try {
+        await ds.fetchUniqueJSONPaths('JsonBody', 'otel', 'otel_logs');
+      } finally {
+        delete (templateSrvMock as any).timeRange;
+      }
+
+      expect(spy.mock.calls[0][0].targets[0].rawSql).toContain(
+        'WHERE "TimestampDate" >= toDate(fromUnixTimestamp(1735725600)) AND "TimestampDate" <= toDate(fromUnixTimestamp(1735729200)) LIMIT 100000'
       );
     });
 
