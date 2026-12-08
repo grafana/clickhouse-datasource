@@ -298,6 +298,30 @@ func TestWarnUnsupportedTimeSeriesFields(t *testing.T) {
 	})
 }
 
+func TestConvertNullableJSONFields(t *testing.T) {
+	t.Run("graph frame keeps JSON values as strings", func(t *testing.T) {
+		frame := &data.Frame{
+			Meta: &data.FrameMeta{PreferredVisualization: data.VisTypeGraph},
+			Fields: []*data.Field{
+				data.NewField("time", nil, []time.Time{time.Unix(0, 0), time.Unix(60, 0)}),
+				data.NewField("tags", nil, []json.RawMessage{json.RawMessage(`{"a":1}`), nil}),
+				data.NewField("value", nil, []float64{1, 2}),
+			},
+		}
+
+		_, err := (&Clickhouse{}).MutateResponse(context.Background(), data.Frames{frame})
+		require.NoError(t, err)
+
+		tags := frame.Fields[1]
+		assert.Equal(t, data.FieldTypeNullableString, tags.Type())
+		first, ok := tags.At(0).(*string)
+		require.True(t, ok)
+		require.NotNil(t, first)
+		assert.Equal(t, `{"a":1}`, *first)
+		assert.Nil(t, tags.At(1))
+	})
+}
+
 func TestAssignFlattenedPath(t *testing.T) {
 	t.Run("simple value", func(t *testing.T) {
 		flatMap := make(map[string]any)

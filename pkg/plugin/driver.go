@@ -850,7 +850,16 @@ func convertFieldToString(field *data.Field) (*data.Field, error) {
 	newField.SetConfig(field.Config)
 
 	for i := 0; i < field.Len(); i++ {
-		val, _ := field.At(i).(*json.RawMessage)
+		// A FieldTypeJSON field holds json.RawMessage values, not pointers.
+		var val json.RawMessage
+		switch v := field.At(i).(type) {
+		case json.RawMessage:
+			val = v
+		case *json.RawMessage:
+			if v != nil {
+				val = *v
+			}
+		}
 		if val == nil {
 			newField.Set(i, nil)
 		} else {
