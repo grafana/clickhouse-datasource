@@ -60,8 +60,8 @@ function adHocFilterInput(dashboardPage: DashboardPage, selectors: E2ESelectorGr
  * symbol at the start of the accessible name and require end-of-name or
  * whitespace after it, so '=' cannot match '=~', '=|' or '!='.
  */
-function operatorOption(page: Page, symbol: '=' | '=~'): Locator {
-  const pattern = symbol === '=' ? /^=($|\s)/ : /^=~($|\s)/;
+function operatorOption(page: Page, symbol: '=' | '=~' | '!~'): Locator {
+  const pattern = { '=': /^=($|\s)/, '=~': /^=~($|\s)/, '!~': /^!~($|\s)/ }[symbol];
   return page.getByRole('option', { name: pattern });
 }
 
@@ -208,5 +208,32 @@ test.describe('Ad hoc filter dashboard flow', () => {
     // seed.sql has one 'warn' row and two 'error' rows, so the regex keeps
     // three of the ten fixture rows.
     expect(rowCount(body)).toBe(3);
+  });
+
+  test('the !~ operator applies a negated REGEXP filter through the picker', async ({
+    gotoDashboardPage,
+    selectors,
+    page,
+  }) => {
+    const dashboardPage = await gotoDashboardPage({ uid: DASHBOARD_UID });
+    const input = adHocFilterInput(dashboardPage, selectors);
+    await input.click();
+    await page.getByRole('option', { name: 'events.level', exact: true }).click();
+    await operatorOption(page, '!~').click();
+
+    await input.fill('^(error|warn)$');
+    const customValue = page.getByRole('option', { name: /Use custom value/ });
+    await expect(customValue).toBeVisible();
+
+    // ClickHouse has no `NOT REGEXP` operator, so the filter negates the REGEXP test.
+    const filteredQuery = waitForPanelQueryContaining(dashboardPage, [
+      'additional_table_filters',
+      " NOT (level REGEXP \\'^(error|warn)$\\') ",
+    ]);
+    await customValue.click();
+    const body = await filteredQuery;
+
+    // The complement of the three 'error' and 'warn' rows.
+    expect(rowCount(body)).toBe(7);
   });
 });
