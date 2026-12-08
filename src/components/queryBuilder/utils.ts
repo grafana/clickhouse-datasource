@@ -40,8 +40,13 @@ export const isBooleanType = (type: string): boolean => {
   return ['boolean'].includes(type?.toLowerCase());
 };
 
+/**
+ * Whether a column holds numbers. A JSON column does not: its filters compare a path as a string, and
+ * its type lists its typed paths, so a path such as `count Int64` or `http.endpoint` would otherwise
+ * read as a number type.
+ */
 export const isNumberType = (type: string): boolean => {
-  return ['int', 'float', 'decimal'].some((t) => type?.toLowerCase().includes(t));
+  return !isJsonType(type) && ['int', 'float', 'decimal'].some((t) => type?.toLowerCase().includes(t));
 };
 
 export const isDateType = (type: string): boolean => {
