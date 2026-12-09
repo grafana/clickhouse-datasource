@@ -52,7 +52,13 @@ interface InstanceConfig {
   queryResponse: {} | [];
 }
 
-const templateSrvMock = { replace: jest.fn(), getVariables: jest.fn(), getAdhocFilters: jest.fn() };
+const templateSrvMock: {
+  replace: jest.Mock;
+  getVariables: jest.Mock;
+  getAdhocFilters: jest.Mock;
+  /** The dashboard time range. */
+  timeRange?: Pick<TimeRange, 'from' | 'to'>;
+} = { replace: jest.fn(), getVariables: jest.fn(), getAdhocFilters: jest.fn() };
 // noinspection JSUnusedGlobalSymbols
 jest.mock('@grafana/runtime', () => ({
   ...(jest.requireActual('@grafana/runtime') as unknown as object),
@@ -1321,6 +1327,33 @@ describe('ClickHouseDatasource', () => {
       expect(probedSql).not.toContain('JSONAllPaths');
     });
 
+    // Answers the schema and table keys lookups of the table, and the value lookup with `values`.
+    const mockLookups = (
+      ds: Datasource,
+      columns: Array<{ name: string; type: string }>,
+      keys: { partition_key: string; sorting_key: string },
+      values: Array<Record<string, string>>
+    ) =>
+      jest.spyOn(ds, 'query').mockImplementation((request) => {
+        const sql = request.targets[0].rawSql ?? '';
+        if (sql.includes('FROM system.tables')) {
+          return of({ data: [arrayToDataFrame([keys])] });
+        }
+        if (sql.startsWith('DESC TABLE') || sql.includes('FROM system.columns')) {
+          return of({ data: [arrayToDataFrame(columns)] });
+        }
+        return of({ data: [arrayToDataFrame(values)] });
+      });
+    const sentSql = (spy: ReturnType<typeof mockLookups>) =>
+      spy.mock.calls.map(([request]) => request.targets[0].rawSql ?? '');
+    const isTableLookup = (sql: string) => sql.startsWith('DESC TABLE') || sql.includes('FROM system.tables');
+    const noTimeKeys = { partition_key: '', sorting_key: '' };
+
+    // The value lookup of a JSON path on a table that is not the configured logs or traces table, when
+    // the table keys use no time column.
+    const sampledJSONValuesSql = (expr: string, table: string) =>
+      `SELECT DISTINCT __suggested FROM (SELECT ${expr} AS __suggested FROM ${table} WHERE ${expr} IS NOT NULL LIMIT 100000) WHERE 1 LIMIT 1000 SETTINGS max_execution_time=5`;
+
     it('fetches values for a minted JSON key with the cast, no prior getTagKeys call', async () => {
       // Stateless round-trip: on a fresh dashboard load (caches empty) the
       // value SELECT must still cast the JSON sub-path — an uncast Dynamic path
@@ -1328,15 +1361,7 @@ describe('ClickHouseDatasource', () => {
       jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'db.events');
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.defaultDatabase = 'db';
-      const columnsFrame = arrayToDataFrame([{ name: 'ResourceAttributes', type: 'JSON', table: 'events' }]);
-      const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
-      const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
-        const sql = request.targets[0].rawSql ?? '';
-        if (sql.includes('::Nullable(String)')) {
-          return of({ data: [valuesFrame] });
-        }
-        return of({ data: [columnsFrame] });
-      });
+      const spyOnQuery = mockLookups(ds, [{ name: 'ResourceAttributes', type: 'JSON' }], noTimeKeys, [{ val: 'api' }]);
 
       const values = await ds.getTagValues({ key: 'events.ResourceAttributes.`k8s`.`pod`' });
       expect(values).toEqual([{ text: 'api' }]);
@@ -1344,7 +1369,7 @@ describe('ClickHouseDatasource', () => {
         expect.objectContaining({
           targets: expect.arrayContaining([
             expect.objectContaining({
-              rawSql: 'select distinct ResourceAttributes.`k8s`.`pod`::Nullable(String) from db.events limit 1000',
+              rawSql: sampledJSONValuesSql('ResourceAttributes.`k8s`.`pod`::Nullable(String)', '"db"."events"'),
             }),
           ]),
         })
@@ -1360,15 +1385,7 @@ describe('ClickHouseDatasource', () => {
         jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'db.events');
         const ds = cloneDeep(mockDatasource);
         ds.settings.jsonData.hideTableNameInAdhocFilters = hideTableName;
-        const columnsFrame = arrayToDataFrame([{ name: 'k8s.attrs', type: 'JSON', table: 'events' }]);
-        const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
-        const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
-          const sql = request.targets[0].rawSql ?? '';
-          if (sql.includes('::Nullable(String)')) {
-            return of({ data: [valuesFrame] });
-          }
-          return of({ data: [columnsFrame] });
-        });
+        const spyOnQuery = mockLookups(ds, [{ name: 'k8s.attrs', type: 'JSON' }], noTimeKeys, [{ val: 'api' }]);
 
         const values = await ds.getTagValues({ key });
         expect(values).toEqual([{ text: 'api' }]);
@@ -1376,7 +1393,7 @@ describe('ClickHouseDatasource', () => {
           expect.objectContaining({
             targets: expect.arrayContaining([
               expect.objectContaining({
-                rawSql: 'select distinct k8s.attrs.`app`::Nullable(String) from db.events limit 1000',
+                rawSql: sampledJSONValuesSql('k8s.attrs.`app`::Nullable(String)', '"db"."events"'),
               }),
             ]),
           })
@@ -1422,15 +1439,7 @@ describe('ClickHouseDatasource', () => {
       jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'db.events');
       const ds = cloneDeep(mockDatasource);
       ds.settings.jsonData.defaultDatabase = 'db';
-      const columnsFrame = arrayToDataFrame([{ name: 'ResourceAttributes', type: 'JSON', table: 'events' }]);
-      const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
-      const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
-        const sql = request.targets[0].rawSql ?? '';
-        if (sql.includes('::Nullable(String)')) {
-          return of({ data: [valuesFrame] });
-        }
-        return of({ data: [columnsFrame] });
-      });
+      const spyOnQuery = mockLookups(ds, [{ name: 'ResourceAttributes', type: 'JSON' }], noTimeKeys, [{ val: 'api' }]);
 
       const values = await ds.getTagValues({ key: 'events.ResourceAttributes.k8s.pod' });
       expect(values).toEqual([{ text: 'api' }]);
@@ -1438,7 +1447,7 @@ describe('ClickHouseDatasource', () => {
         expect.objectContaining({
           targets: expect.arrayContaining([
             expect.objectContaining({
-              rawSql: 'select distinct ResourceAttributes.`k8s`.`pod`::Nullable(String) from db.events limit 1000',
+              rawSql: sampledJSONValuesSql('ResourceAttributes.`k8s`.`pod`::Nullable(String)', '"db"."events"'),
             }),
           ]),
         })
@@ -1510,6 +1519,186 @@ describe('ClickHouseDatasource', () => {
         'where "Timestamp" >= fromUnixTimestamp(1600000000) and "Timestamp" <= fromUnixTimestamp(1600086400) limit 1000'
       );
       expect(valueSql).not.toContain('INTERVAL 6 HOUR');
+    });
+
+    describe('on a table that is not the configured logs or traces table', () => {
+      const range = { from: dateTime(1_600_000_000_000), to: dateTime(1_600_086_400_000) };
+      const timeKeyColumns = [
+        { name: 'timestamp', type: 'DateTime' },
+        { name: 'attributes', type: 'JSON' },
+      ];
+
+      beforeEach(() => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'db.events');
+      });
+
+      afterEach(() => {
+        delete templateSrvMock.timeRange;
+      });
+
+      it('bounds the values of a JSON path by the time range Grafana passes, on a time column of the table keys', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        const spy = mockLookups(
+          ds,
+          [
+            { name: 'service', type: 'LowCardinality(String)' },
+            { name: 'timestamp', type: 'DateTime' },
+            { name: 'attributes', type: 'JSON' },
+          ],
+          { partition_key: '', sorting_key: 'service, timestamp' },
+          [{ v: 'error' }]
+        );
+        // The dashboard range of the template service is not the one passed with the lookup.
+        templateSrvMock.timeRange = { from: dateTime(1_500_000_000_000), to: dateTime(1_500_003_600_000) };
+
+        const values = await ds.getTagValues({ key: 'events.attributes.`level`', timeRange: range });
+
+        expect(values).toEqual([{ text: 'error' }]);
+        expect(sentSql(spy)).toContain(
+          'SELECT DISTINCT attributes.`level`::Nullable(String) FROM "db"."events" WHERE attributes.`level`::Nullable(String) IS NOT NULL AND "timestamp" >= fromUnixTimestamp(1600000000) AND "timestamp" <= fromUnixTimestamp(1600086400) LIMIT 1000 SETTINGS max_execution_time=5'
+        );
+      });
+
+      it('reads a sample for the values of a JSON path when the table keys use no time column, even with one in the table', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        const spy = mockLookups(
+          ds,
+          [
+            { name: 'id', type: 'UInt64' },
+            { name: 'timestamp', type: 'DateTime' },
+            { name: 'attributes', type: 'JSON' },
+          ],
+          { partition_key: '', sorting_key: 'id' },
+          [{ v: 'info' }]
+        );
+
+        const values = await ds.getTagValues({ key: 'events.attributes.`level`', timeRange: range });
+
+        expect(values).toEqual([{ text: 'info' }]);
+        // A time column outside the keys would still be read whole, so it does not bound the lookup.
+        expect(sentSql(spy)).toContain(sampledJSONValuesSql('attributes.`level`::Nullable(String)', '"db"."events"'));
+        expect(sentSql(spy).filter((sql) => sql.includes('fromUnixTimestamp'))).toEqual([]);
+      });
+
+      it('bounds the values of a JSON path by the dashboard time range when Grafana passes no range', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        const spy = mockLookups(ds, timeKeyColumns, { partition_key: '', sorting_key: 'timestamp' }, [{ v: 'info' }]);
+        templateSrvMock.timeRange = { from: dateTime(1_500_000_000_000), to: dateTime(1_500_003_600_000) };
+
+        await ds.getTagValues({ key: 'events.attributes.`level`' });
+
+        expect(sentSql(spy)).toContainEqual(
+          expect.stringContaining(
+            '"timestamp" >= fromUnixTimestamp(1500000000) AND "timestamp" <= fromUnixTimestamp(1500003600)'
+          )
+        );
+      });
+
+      it('bounds the values of a whole JSON column like those of a path inside it', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        const spy = mockLookups(ds, timeKeyColumns, { partition_key: '', sorting_key: 'timestamp' }, [
+          { v: '{"level":"info"}' },
+        ]);
+
+        await ds.getTagValues({ key: 'events.attributes', timeRange: range });
+
+        expect(sentSql(spy)).toContain(
+          'SELECT DISTINCT attributes FROM "db"."events" WHERE attributes IS NOT NULL AND "timestamp" >= fromUnixTimestamp(1600000000) AND "timestamp" <= fromUnixTimestamp(1600086400) LIMIT 1000 SETTINGS max_execution_time=5'
+        );
+      });
+
+      it('looks the columns of a table up again after a failed lookup', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        // Every lookup fails at first: Grafana reports a failed query as a response without fields.
+        jest.spyOn(ds, 'query').mockImplementation(() => of({ data: [], error: { message: 'timeout' } }));
+        await ds.getTagValues({ key: 'events.attributes.`level`', timeRange: range });
+
+        const spy = mockLookups(ds, timeKeyColumns, { partition_key: '', sorting_key: 'timestamp' }, [{ v: 'info' }]);
+        await ds.getTagValues({ key: 'events.attributes.`level`', timeRange: range });
+
+        expect(sentSql(spy).filter((sql) => sql.startsWith('DESC TABLE'))).toEqual([
+          'DESC TABLE "db"."events"',
+          'DESC TABLE "db"."events"',
+        ]);
+        expect(sentSql(spy)).toContainEqual(
+          expect.stringContaining(
+            '"timestamp" >= fromUnixTimestamp(1600000000) AND "timestamp" <= fromUnixTimestamp(1600086400)'
+          )
+        );
+      });
+
+      it('looks up the columns and keys of a table once for the values of its JSON paths', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        const spy = mockLookups(ds, timeKeyColumns, { partition_key: '', sorting_key: 'timestamp' }, [{ v: 'info' }]);
+
+        await ds.getTagValues({ key: 'events.attributes.`level`', timeRange: range });
+        await ds.getTagValues({ key: 'events.attributes.`region`', timeRange: range });
+
+        expect(sentSql(spy).filter(isTableLookup)).toEqual([
+          'DESC TABLE "db"."events"',
+          "SELECT partition_key, sorting_key FROM system.tables WHERE database = 'db' AND name = 'events'",
+        ]);
+        const boundedLookups = sentSql(spy).filter((sql) =>
+          sql.includes('"timestamp" >= fromUnixTimestamp(1600000000)')
+        );
+        expect(boundedLookups).toHaveLength(2);
+      });
+
+      it('keeps the time window of the configured logs table for a JSON path, without looking up the table', async () => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'otel.otel_logs');
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'otel';
+        ds.settings.jsonData.logs = {
+          defaultDatabase: 'otel',
+          defaultTable: 'otel_logs',
+          otelEnabled: false,
+          timeColumn: 'Timestamp',
+        };
+        const spy = mockLookups(
+          ds,
+          [
+            { name: 'Timestamp', type: 'DateTime64(9)' },
+            { name: 'ResourceAttributes', type: 'JSON' },
+          ],
+          { partition_key: 'toDate(Timestamp)', sorting_key: 'Timestamp' },
+          [{ v: 'pod-a' }]
+        );
+
+        await ds.getTagValues({ key: 'otel_logs.ResourceAttributes.`k8s`.`pod`' });
+
+        expect(sentSql(spy)).toContain(
+          'select distinct ResourceAttributes.`k8s`.`pod`::Nullable(String) from otel.otel_logs where "Timestamp" >= now() - INTERVAL 6 HOUR limit 1000'
+        );
+        expect(sentSql(spy).filter(isTableLookup)).toEqual([]);
+      });
+
+      it('leaves the value lookups of a plain column and a Map key as they were, without looking up the table', async () => {
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.defaultDatabase = 'db';
+        const spy = mockLookups(
+          ds,
+          [
+            { name: 'timestamp', type: 'DateTime' },
+            { name: 'level', type: 'String' },
+            { name: 'labels', type: 'Map(String, String)' },
+          ],
+          { partition_key: '', sorting_key: 'timestamp' },
+          [{ v: 'GET' }]
+        );
+
+        await ds.getTagValues({ key: 'events.level', timeRange: range });
+        await ds.getTagValues({ key: "events.labels['http.method']", timeRange: range });
+
+        expect(sentSql(spy)).toContain('select distinct level from db.events limit 1000');
+        expect(sentSql(spy)).toContain("select distinct labels['http.method'] from db.events limit 1000");
+        expect(sentSql(spy).filter(isTableLookup)).toEqual([]);
+      });
     });
   });
 
