@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -923,8 +925,8 @@ func mergeOpenTelemetryLabels(frame *data.Frame, extraAttributeColumns []string,
 				// Array, Tuple and Dynamic columns are JSON fields too, so a value is
 				// not always an object. A value that is not one stays whole under the
 				// column name rather than failing the query.
-				var parsed any
-				if err := json.Unmarshal(val, &parsed); err != nil {
+				parsed, err := decodeJSONKeepingNumbers(val)
+				if err != nil {
 					parsed = string(val)
 				}
 				if parsed == nil {
@@ -1000,6 +1002,49 @@ func isExcludedPath(path string, excludedPaths []string) bool {
 	return false
 }
 
+// decodeJSONKeepingNumbers decodes one JSON value with its numbers as json.Number, which keeps all
+// their digits: a float64 holds every integer exactly only up to 2^53.
+func decodeJSONKeepingNumbers(raw json.RawMessage) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var parsed any
+	if err := decoder.Decode(&parsed); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, errors.New("more data after the JSON value")
+	}
+	return parsed, nil
+}
+
+// maxExactInteger bounds the integers that a float64, and so a JavaScript number, holds exactly: every
+// integer up to 2^53 in magnitude.
+const maxExactInteger = 1 << 53
+
+// labelValue is the value a label holds for a JSON value. Grafana reads label values as JavaScript
+// values, so an integer beyond 2^53 is a string of its digits, and an array is a string of its JSON
+// text, which keeps the digits of the integers in it. Any other number stays a number.
+func labelValue(value any) any {
+	if array, ok := value.([]any); ok {
+		var text bytes.Buffer
+		encoder := json.NewEncoder(&text)
+		// As JSON.stringify writes it, which Grafana uses to show an array.
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(array); err != nil {
+			return value
+		}
+		return strings.TrimSuffix(text.String(), "\n")
+	}
+	number, ok := value.(json.Number)
+	if !ok || strings.ContainsAny(number.String(), ".eE") {
+		return value
+	}
+	if n, err := strconv.ParseInt(number.String(), 10, 64); err == nil && n >= -maxExactInteger && n <= maxExactInteger {
+		return value
+	}
+	return number.String()
+}
+
 // assignFlattenedPath will flatten a nested map into a map with top level keys separated by dots.
 func assignFlattenedPath(flatMap map[string]any, pathPrefix, pathKey string, pathValue any) {
 	fullPath := fmt.Sprintf("%s.%s", pathPrefix, pathKey)
@@ -1009,7 +1054,7 @@ func assignFlattenedPath(flatMap map[string]any, pathPrefix, pathKey string, pat
 
 	nestedMap, ok := pathValue.(map[string]any)
 	if !ok {
-		flatMap[fullPath] = pathValue
+		flatMap[fullPath] = labelValue(pathValue)
 		return
 	}
 
