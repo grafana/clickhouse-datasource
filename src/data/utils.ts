@@ -25,7 +25,7 @@ import { CHBuilderQuery, CHQuery, EditorType } from 'types/sql';
 import { isCollectionColumnType, isDateTimeColumnType } from 'components/queryBuilder/views/columnNameHeuristics';
 import { Datasource } from './CHDatasource';
 import { pluginVersion } from 'utils/version';
-import { generateSql, JSON_SENTINEL_KEY } from './sqlGenerator';
+import { escapeCHStringLiteral, generateSql, JSON_SENTINEL_KEY } from './sqlGenerator';
 import { getDefaultLogsFilters } from 'components/queryBuilder/defaultQueryOptions';
 import otel from 'otel';
 
@@ -376,6 +376,48 @@ const quoteTraceIdValueToken = (sql: string): string => {
   return sql.includes(`'${token}'`) ? sql : sql.replaceAll(token, `'${token}'`);
 };
 
+const isCarriedTraceIdFilter = (filter: Filter, traceId: string): filter is StringFilter =>
+  filter.hint === ColumnHint.TraceId &&
+  filter.operator === FilterOperator.Equals &&
+  'value' in filter &&
+  filter.value === traceId;
+
+const holdsQuoteOrBackslash = (traceId?: string): traceId is string => Boolean(traceId && /['\\]/.test(traceId));
+
+/** Quotes and escapes the logs filter that carries `meta.traceId` when that trace ID holds `'` or `\`; other options come back unchanged. */
+export const withEscapedTraceIdFilter = (options: QueryBuilderOptions): QueryBuilderOptions => {
+  const traceId = options.meta?.traceId;
+  const filters = options.filters ?? [];
+  if (
+    options.queryType !== QueryType.Logs ||
+    !holdsQuoteOrBackslash(traceId) ||
+    !filters.some((filter) => isCarriedTraceIdFilter(filter, traceId))
+  ) {
+    return options;
+  }
+  // escapeValue passes a value that holds a quote through as SQL.
+  const literal = `'${escapeCHStringLiteral(traceId)}'`;
+  return {
+    ...options,
+    filters: filters.map((filter) =>
+      isCarriedTraceIdFilter(filter, traceId) ? { ...filter, value: literal } : filter
+    ),
+  };
+};
+
+/** Builds the SQL again when `meta.traceId` holds `'` or `\`, so the trace ID of a clicked trace or logs link keeps its text. */
+export const withEscapedTraceId = (query: CHQuery): CHQuery => {
+  const options = query.editorType === EditorType.Builder ? query.builderOptions : undefined;
+  if (!options || !holdsQuoteOrBackslash(options.meta?.traceId)) {
+    return query;
+  }
+  if (options.queryType === QueryType.Traces && options.meta?.isTraceIdMode) {
+    return { ...query, rawSql: generateSql(options) };
+  }
+  const escaped = withEscapedTraceIdFilter(options);
+  return escaped === options ? query : { ...query, rawSql: generateSql(escaped) };
+};
+
 /** The frame field that carries the trace and logs links, matched by name in any case. */
 const isTraceIdField = (field: DataFrame['fields'][number]): boolean =>
   field.name.toLowerCase() === 'traceid' || field.name.toLowerCase() === 'trace_id';
@@ -626,6 +668,7 @@ export const transformQueryResponseWithTraceAndLogLinks = async (
         meta: {
           ...originalQuery.builderOptions.meta,
           minimized: true,
+          traceId: '${__value.raw}',
         },
       };
     } else {
@@ -655,6 +698,7 @@ export const transformQueryResponseWithTraceAndLogLinks = async (
           minimized: true,
           otelEnabled: Boolean(otelVersion),
           otelVersion: otelVersion,
+          traceId: '${__value.raw}',
         },
       };
 

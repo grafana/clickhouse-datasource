@@ -9,6 +9,7 @@ import {
   FieldType,
   LoadingState,
   QueryResultMetaNotice,
+  ScopedVars,
   SupplementaryQueryType,
   TimeRange,
   toDataFrame,
@@ -24,6 +25,8 @@ import {
   ColumnHint,
   Filter,
   FilterOperator,
+  MetricFunction,
+  MetricSeriesAggregation,
   MetricType,
   OrderByDirection,
   QueryBuilderOptions,
@@ -34,6 +37,7 @@ import { CHBuilderQuery, CHQuery, CHSqlQuery, EditorType } from 'types/sql';
 import { AdHocFilter } from './adHocFilter';
 import { Datasource } from './CHDatasource';
 import * as logs from './logs';
+import { generateSql } from './sqlGenerator';
 
 jest.mock('./logs', () => ({
   // Default to a plausible clause: the generator dereferences it, so a bare jest.fn()
@@ -635,6 +639,199 @@ describe('ClickHouseDatasource', () => {
       expect(result.rawSql).toEqual(
         "SELECT * FROM logs\nsettings additional_table_filters={'logs' : ' level = \\'error\\' '}"
       );
+    });
+
+    describe('variable values with apostrophes and backslashes', () => {
+      // Grafana's variable syntax, its field paths, and its raw, csv, sqlstring and singlequote formats.
+      const variableSyntax = /\$(\w+)|\[\[(\w+?)(?::(\w+))?\]\]|\${(\w+)(?:\.([^:^}]+))?(?::([^}]+))?}/g;
+      const grafanaFormats: Record<string, (value: unknown) => string> = {
+        raw: (value) => String(value),
+        csv: (value) => [value].flat().join(','),
+        sqlstring: (value) =>
+          [value]
+            .flat()
+            .map((v) => `'${String(v).replace(/'|"/g, (c) => (c === "'" ? "''" : '\\"'))}'`)
+            .join(','),
+        singlequote: (value) =>
+          [value]
+            .flat()
+            .map((v) => `'${String(v).replace(/'/g, "\\'")}'`)
+            .join(','),
+      };
+      const variables: Record<string, unknown> = {
+        name: "O'Brien",
+        names: ["O'Brien", 'Smith'],
+        path: 'C:\\temp\\',
+        trailing: 'a value that ends with a backslash\\',
+        plain: 'Smith',
+        plains: ['Smith', 'Jones'],
+        quoted: 'say "hi"',
+        percent: '50%',
+        count: 50,
+        ref: '$other',
+        other: 'Smith',
+      };
+      const person: ScopedVars = {
+        person: { text: '', value: { name: "O'Brien", path: 'C:\\temp\\', plain: 'Smith', ref: '$other' } },
+      };
+      const fieldValue = (value: unknown, key: string): unknown =>
+        typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+      const grafanaReplace = (text: string, scoped?: ScopedVars, format?: string | ((value: unknown) => unknown)) =>
+        text.replace(variableSyntax, (match, v1, v2, f2, v3, fieldPath, f3) => {
+          const name = v1 || v2 || v3;
+          const variable = scoped?.[name]?.value ?? variables[name];
+          const value = fieldPath ? fieldPath.split('.').reduce(fieldValue, variable) : variable;
+          if (value === undefined) {
+            return match;
+          }
+          const fmt = f2 || f3 || format;
+          if (typeof fmt === 'function') {
+            return String(fmt(value));
+          }
+          return fmt ? grafanaFormats[fmt](value) : String(value);
+        });
+
+      beforeEach(() => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation(grafanaReplace);
+        jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+      });
+
+      const interpolate = (rawSql: string, scoped: ScopedVars = {}) =>
+        createInstance({}).applyTemplateVariables({ rawSql, editorType: EditorType.SQL } as CHQuery, scoped).rawSql;
+
+      it.each([
+        ["s = '$name'", "s = 'O\\'Brien'"],
+        ["s = '${name}'", "s = 'O\\'Brien'"],
+        ["s = '[[name]]'", "s = 'O\\'Brien'"],
+        ["s = 'about $name'", "s = 'about O\\'Brien'"],
+        ['s IN ($names)', "s IN ('O\\'Brien','Smith')"],
+        ['s = ${name:sqlstring}', "s = 'O\\'Brien'"],
+        ['s = ${name:singlequote}', "s = 'O\\'Brien'"],
+        ['s IN (${names:sqlstring})', "s IN ('O\\'Brien','Smith')"],
+        ['s IN (${names:singlequote})', "s IN ('O\\'Brien','Smith')"],
+        ['s = [[name:sqlstring]]', "s = 'O\\'Brien'"],
+        ['s = [[name:singlequote]]', "s = 'O\\'Brien'"],
+        ['s IN ([[names:sqlstring]])', "s IN ('O\\'Brien','Smith')"],
+        ['s IN ([[names:singlequote]])', "s IN ('O\\'Brien','Smith')"],
+        ["p = '$path'", "p = 'C:\\\\temp\\\\'"],
+        ['p = ${path:sqlstring}', "p = 'C:\\\\temp\\\\'"],
+        ['p = ${path:singlequote}', "p = 'C:\\\\temp\\\\'"],
+        ['p = [[path:sqlstring]]', "p = 'C:\\\\temp\\\\'"],
+        ['p = [[path:singlequote]]', "p = 'C:\\\\temp\\\\'"],
+        ["p = '$trailing'", "p = 'a value that ends with a backslash\\\\'"],
+        ['p = ${trailing:sqlstring}', "p = 'a value that ends with a backslash\\\\'"],
+        ['s = ${name:raw}', "s = O'Brien"],
+        ['s = [[name:raw]]', "s = O'Brien"],
+        ['p = ${path:raw}', 'p = C:\\temp\\'],
+        ['s IN (${names:csv})', "s IN (O'Brien,Smith)"],
+        ['s IN ([[names:csv]])', "s IN (O'Brien,Smith)"],
+      ])('keeps the text of the value in %s', (rawSql, expected) => {
+        expect(interpolate(rawSql)).toBe(expected);
+      });
+
+      it.each([
+        ['s = ${person.name:sqlstring}', "s = 'O\\'Brien'"],
+        ['s = ${person.name:singlequote}', "s = 'O\\'Brien'"],
+        ['p = ${person.path:sqlstring}', "p = 'C:\\\\temp\\\\'"],
+        ['p = ${person.path:singlequote}', "p = 'C:\\\\temp\\\\'"],
+        ['s = ${person.name:raw}', "s = O'Brien"],
+        ['s = ${person.plain:sqlstring}', "s = 'Smith'"],
+        ['s = ${person.plain:singlequote}', "s = 'Smith'"],
+        ['s = ${person.missing:sqlstring}', 's = ${person.missing:sqlstring}'],
+        ['s = ${nobody.name:singlequote}', 's = ${nobody.name:singlequote}'],
+        ['s = ${person.ref:sqlstring}', "s = '$other'"],
+      ])('keeps the text of a field path value in %s', (rawSql, expected) => {
+        expect(interpolate(rawSql, person)).toBe(expected);
+      });
+
+      it.each([
+        ["s = '$plain'", "s = 'Smith'"],
+        ['s = $plain', 's = Smith'],
+        ['s IN ($plains)', "s IN ('Smith','Jones')"],
+        ['s = ${plain:sqlstring}', "s = 'Smith'"],
+        ['s = ${plain:singlequote}', "s = 'Smith'"],
+        ['s IN (${plains:sqlstring})', "s IN ('Smith','Jones')"],
+        ['s IN (${plains:singlequote})', "s IN ('Smith','Jones')"],
+        ['s = [[plain:sqlstring]]', "s = 'Smith'"],
+        ['s = [[plain:singlequote]]', "s = 'Smith'"],
+        ['s IN ([[plains:sqlstring]])', "s IN ('Smith','Jones')"],
+        ['s IN ([[plains:singlequote]])', "s IN ('Smith','Jones')"],
+        ['s = ${quoted:sqlstring}', 's = \'say \\"hi\\"\''],
+        ['s = ${quoted:singlequote}', 's = \'say "hi"\''],
+        ['s = [[quoted:sqlstring]]', 's = \'say \\"hi\\"\''],
+        ["s LIKE '$percent'", "s LIKE '50%'"],
+        ['n = $count', 'n = 50'],
+        ['n = ${count:sqlstring}', "n = '50'"],
+        ['s = ${missing:sqlstring} AND t = $missing', 's = ${missing:sqlstring} AND t = $missing'],
+        [
+          's = [[missing:sqlstring]] AND t = [[missing:singlequote]]',
+          's = [[missing:sqlstring]] AND t = [[missing:singlequote]]',
+        ],
+        ['s = ${missing.name:sqlstring}', 's = ${missing.name:sqlstring}'],
+        ['SELECT * FROM ${plain:raw}', 'SELECT * FROM Smith'],
+      ])('gives the same SQL as before for %s', (rawSql, expected) => {
+        expect(interpolate(rawSql)).toBe(expected);
+      });
+
+      it.each([
+        ["s = '$ref'", "s = '$other'"],
+        ['s = ${ref:sqlstring}', "s = '$other'"],
+        ['s = ${ref:singlequote} AND t = $other', "s = '$other' AND t = Smith"],
+        ['s = [[ref:sqlstring]]', "s = '$other'"],
+        ['s = [[ref:singlequote]] AND t = [[other]]', "s = '$other' AND t = Smith"],
+      ])('interpolates %s in one pass', (rawSql, expected) => {
+        expect(interpolate(rawSql)).toBe(expected);
+      });
+
+      it.each([
+        ['$name', "traceID = 'O\\'Brien'"],
+        ['${path}', "traceID = 'C:\\\\temp\\\\'"],
+        ['$plain', "traceID = 'Smith'"],
+      ])('keeps the text of a trace ID variable %s', (traceId, expected) => {
+        const builderOptions: QueryBuilderOptions = {
+          database: 'otel',
+          table: 'otel_traces',
+          queryType: QueryType.Traces,
+          columns: [{ name: 'TraceId', type: 'String', hint: ColumnHint.TraceId }],
+          filters: [],
+          meta: { isTraceIdMode: true, traceId },
+        };
+
+        expect(interpolate(generateSql(builderOptions))).toContain(expected);
+      });
+
+      it.each([
+        ['$name', "IN ('O\\'Brien')"],
+        ['$names', "IN ('O\\'Brien','Smith')"],
+        ['$path', "IN ('C:\\\\temp\\\\')"],
+        ['$plains', "IN ('Smith','Jones')"],
+      ])('keeps the text of a metrics label variable %s', (value, expected) => {
+        const builderOptions: QueryBuilderOptions = {
+          database: 'otel',
+          table: 'otel_metrics_gauge',
+          queryType: QueryType.TimeSeries,
+          metric: {
+            name: 'http.server.request.duration',
+            type: MetricType.Gauge,
+            fn: MetricFunction.Avg,
+            aggregation: MetricSeriesAggregation.Avg,
+            groupBy: [],
+          },
+          filters: [
+            {
+              filterType: 'custom',
+              key: 'Attributes',
+              mapKey: 'os.description',
+              type: 'Map(String, String)',
+              condition: 'AND',
+              operator: FilterOperator.Equals,
+              value,
+            } as Filter,
+          ],
+        };
+
+        expect(interpolate(generateSql(builderOptions))).toContain(`Attributes['os.description'] ${expected}`);
+      });
     });
 
     describe('span link trace retarget (#1889)', () => {

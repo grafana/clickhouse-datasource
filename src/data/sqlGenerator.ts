@@ -291,7 +291,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     // `trace_id` column, turning `WHERE traceID = trace_id` into a tautology
     // that returns every span in the time window.
     queryParts.push('WITH');
-    queryParts.push(`'${traceIdValue}' as __gf_trace_id,`);
+    queryParts.push(`'${escapeCHStringLiteral(traceIdValue ?? '')}' as __gf_trace_id,`);
     queryParts.push(`(SELECT min(Start) FROM ${timestampTable} WHERE TraceId = __gf_trace_id) as __gf_trace_start,`);
     queryParts.push(`(SELECT max(End) + 1 FROM ${timestampTable} WHERE TraceId = __gf_trace_id) as __gf_trace_end`);
   }
@@ -315,7 +315,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     queryParts.push(`${escapeIdentifier(traceStartTime.name)} <= __gf_trace_end`);
   } else if (hasTraceIdFilter) {
     const traceId = options.meta!.traceId;
-    queryParts.push(`traceID = '${traceId}'`);
+    queryParts.push(`traceID = '${escapeCHStringLiteral(traceId ?? '')}'`);
   }
 
   if (filterParts) {

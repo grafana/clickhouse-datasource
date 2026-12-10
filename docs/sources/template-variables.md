@@ -80,6 +80,8 @@ Here, the drop-down shows `name`, and queries receive `id` when the variable is 
 
 Use variables in your ClickHouse queries by referencing them with `$varname` or `${varname}`. Grafana replaces the variable with the selected value (or values) before the query is sent to ClickHouse.
 
+The data source escapes each value for a ClickHouse string literal: `\` becomes `\\` and `'` becomes `\'`. This applies to `$varname`, `${varname}`, and the **sqlstring** and **singlequote** formats, so a value such as `O'Brien` or `C:\temp\` keeps its text in `WHERE name = '$name'`. To insert a value as SQL text instead, for example a value that holds an expression with quotes, use `${varname:raw}`.
+
 For full syntax and options, see [Variable syntax](https://grafana.com/docs/grafana/latest/variables/syntax/).
 
 ## Format options for safe SQL
