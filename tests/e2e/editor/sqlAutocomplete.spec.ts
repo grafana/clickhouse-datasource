@@ -123,10 +123,12 @@ test.describe('SQL editor autocomplete in a dashboard', () => {
       .click();
 
     // Monaco keeps the typed `$` in place, since it is a word separator, so the suggestion has to
-    // insert only `{service}` after it.
-    await expect(panelEditPage.getQueryEditorRow('A').locator('.view-line')).toHaveText([
-      'SELECT * FROM e2e_test.events WHERE service = ${service}',
-    ]);
+    // insert only `{service}` after it. Read the text from Monaco's accessibility textarea rather
+    // than its `.view-line` elements: a narrow editor (Grafana 13.4) word-wraps the query onto
+    // several view lines.
+    await expect(panelEditPage.getQueryEditorRow('A').getByRole('code').getByRole('textbox')).toHaveValue(
+      'SELECT * FROM e2e_test.events WHERE service = ${service}'
+    );
   });
 });
 
