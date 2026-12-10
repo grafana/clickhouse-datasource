@@ -136,6 +136,15 @@ export const isSameQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOption
 };
 
 /**
+ * True when two sets of options match as JSON, apart from the recorded owning data source. A query
+ * that Grafana hands back from the Explore URL or a saved dashboard is a JSON copy, which has lost the
+ * keys that hold `undefined`, such as `meta.otelVersion` without OTel, while the options the editor
+ * sent still have them.
+ */
+export const isSameStoredQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOptions): boolean =>
+  isSameQueryOptions(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
+
+/**
  * True when a logs or traces builder query was carried over from another data source and does
  * not fit this single-table data source: its query type does not match the signal, or it reads
  * a table other than the configured one.
