@@ -150,6 +150,23 @@ describe('isJsonType', () => {
 });
 
 describe('getQueryOptionsFromSql', () => {
+  it('round-trips an escaped column alias without double-escaping', () => {
+    const sql = 'SELECT test as "say ""hi""" FROM "db"."foo"';
+    const options = getQueryOptionsFromSql(sql, QueryType.Table);
+    expect(options.columns).toEqual([{ name: 'test', alias: 'say "hi"' }]);
+    const regenerated = generateSql(options);
+    expect(regenerated).toContain('test as "say ""hi"""');
+    expect(regenerated).not.toContain('""""');
+  });
+
+  it('drops an escaped time alias from the group by of a trend query', () => {
+    const sql = 'SELECT $__timeInterval(time) as "a ""b""", count(x) as "c" FROM "db"."foo" GROUP BY "a ""b"""';
+    const options = getQueryOptionsFromSql(sql, QueryType.TimeSeries);
+    expect(options.mode).toBe(BuilderMode.Trend);
+    expect(options.groupBy).toBeUndefined();
+    expect(generateSql(options)).toMatch(/GROUP BY time$/);
+  });
+
   testCondition('handles a table without a database', 'SELECT name FROM "foo"', {
     queryType: QueryType.Table,
     mode: BuilderMode.List,

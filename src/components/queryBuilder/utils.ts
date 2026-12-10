@@ -169,7 +169,7 @@ export function getQueryOptionsFromSql(
       }
       return gb.name;
     })
-    .filter((x) => x !== '' && x !== trendTime);
+    .filter((x) => x !== '' && unescapeAlias(x) !== trendTime);
   if (groupBy && groupBy.length > 0) {
     builderOptions.groupBy = groupBy;
   }
@@ -359,12 +359,18 @@ function selectCallFunc(s: SelectedColumn): [AggregateColumn | string, string | 
       {
         aggregateType: s.expr.function.name as AggregateType,
         column: fields[0],
-        alias: s.alias?.name,
+        alias: unescapeAlias(s.alias?.name),
       } as AggregateColumn,
-      s.alias?.name,
+      unescapeAlias(s.alias?.name),
     ];
   }
-  return [fields[0], s.alias?.name];
+  return [fields[0], unescapeAlias(s.alias?.name)];
+}
+
+// The parser keeps a quoted alias raw (`say ""hi""`). The generator escapes aliases when writing SQL,
+// so unescape here to avoid doubling the quotes on a SQL -> builder -> SQL round trip.
+function unescapeAlias(alias?: string): string | undefined {
+  return alias?.replace(/""/g, '"');
 }
 
 function getAggregatesFromAst(selectClauses: SelectedColumn[] | null): {
@@ -381,7 +387,7 @@ function getAggregatesFromAst(selectClauses: SelectedColumn[] | null): {
   for (let s of selectClauses) {
     switch (s.expr.type) {
       case 'ref':
-        columns.push({ name: s.expr.name, alias: s.alias?.name });
+        columns.push({ name: s.expr.name, alias: unescapeAlias(s.alias?.name) });
         break;
       case 'call':
         const [columnOrAggregate, alias] = selectCallFunc(s);
