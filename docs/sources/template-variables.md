@@ -205,6 +205,8 @@ You can hide this variable from the dashboard; it is only used to scope the ad h
 
 {{< admonition type="note" >}}
 Ad hoc filter values loaded from the schema are limited to **1000 distinct values** per column. If a column has more than 1000 distinct values, only the first 1000 are shown in the filter drop-down.
+
+For a `JSON` column or a path inside one, the plugin limits how much of the table the value lookup reads. On the configured logs or traces table, it reads only the dashboard time range. On other tables, it uses the dashboard time range on a date or time column of the partition key or sorting key. Without such a column, it takes the values from up to 100,000 rows. A lookup stops after 5 seconds, and the drop-down then shows no values. You can still type a value.
 {{< /admonition >}}
 
 ## Use a query to populate ad hoc filters

@@ -163,14 +163,19 @@ const VALUE_SUGGESTION_TIMEOUT_S = 5;
 // same test applyTemplateVariables makes.
 const ADHOC_FILTERS_MACRO = /\$__adHocFilters\s*\(\s*['"](.+?)['"]\s*\)/;
 
-/** Options for the filter value suggestions of the query builder. */
+/** Options for the filter value suggestions of the query builder, and of ad-hoc filters on JSON columns. */
 export interface DistinctValueOptions {
   /**
-   * A time column that bounds the scan to the dashboard time range, best one in the table keys (see
+   * A time column that bounds the scan to `timeRange`, best one in the table keys (see
    * fetchTimeKeyColumn). Without one the scan reads a sample of the table instead.
    */
   timeColumn?: string;
   timeColumnType?: string;
+  /**
+   * The time range that bounds the scan, such as the one Grafana passes to ad-hoc filter lookups.
+   * Defaults to the dashboard time range.
+   */
+  timeRange?: TimeRange;
   search?: string;
   /** SQL condition of the other filters of the query, so suggestions match what the query would return. */
   where?: string;
@@ -1686,10 +1691,9 @@ export class Datasource
   }
 
   /**
-   * The SQL of a value-suggestion scan of `expr`, always bounded: by the dashboard time range on
-   * `timeColumn` (falling back to a recent window), or, with no time column, by reading at most a
-   * sample of the table. The other filters of the query and the typed `search` narrow it, and a time
-   * cap stops it.
+   * The SQL of a value-suggestion scan of `expr`, always bounded: by the time range on `timeColumn`
+   * (falling back to a recent window), or, with no time column, by reading at most a sample of the
+   * table. The other filters of the query and the typed `search` narrow it, and a time cap stops it.
    */
   private valueSuggestionSql(
     expr: string,
@@ -1698,7 +1702,7 @@ export class Datasource
     table: string,
     options: DistinctValueOptions = {}
   ): string {
-    const { timeColumn, timeColumnType, search, where: otherFilters } = options;
+    const { timeColumn, timeColumnType, timeRange, search, where: otherFilters } = options;
     const source = `${escapeIdentifier(db)}.${escapeIdentifier(table)}`;
     const filters = otherFilters ? ` AND (${otherFilters})` : '';
     const matches = (value: string) =>
@@ -1718,8 +1722,9 @@ export class Datasource
       ? (t: string) => `toDate(${t})`
       : (t: string) => t;
     const range = (getTemplateSrv() as any).timeRange;
-    const fromMs = Number(range?.from?.valueOf?.());
-    const toMs = Number(range?.to?.valueOf?.());
+    // A range passed with the lookup wins over the dashboard's.
+    const fromMs = Number((timeRange ?? range)?.from?.valueOf?.());
+    const toMs = Number((timeRange ?? range)?.to?.valueOf?.());
     const inRange =
       Number.isFinite(fromMs) && Number.isFinite(toMs)
         ? ` AND ${tc} >= ${bound(`fromUnixTimestamp(${Math.floor(fromMs / 1000)})`)} AND ${tc} <= ${bound(`fromUnixTimestamp(${Math.ceil(toMs / 1000)})`)}`
@@ -2526,10 +2531,10 @@ export class Datasource
     await this.ensureAttributeColumnCache(source);
     const selectExpr = this.buildAdhocColumnExpr(col, source);
     // Bound the DISTINCT scan by time when the target is the configured OTel
-    // logs/traces table — otherwise `select distinct <expr>` scans the whole
-    // column (a full-table scan, worse for JSON paths). Prefer the dashboard's
-    // own range so values within view aren't hidden; fall back to a recent
-    // window only when no range is supplied.
+    // logs/traces table. Otherwise `select distinct <expr>` scans the whole
+    // column, except for a JSON column or a path inside one (below). Prefer the
+    // dashboard's own range so values within view aren't hidden; fall back to a
+    // recent window only when no range is supplied.
     const valueTable = source.includes('.') ? source.split('.')[1] : source;
     const valueDb = source.includes('.') ? source.split('.')[0] : this.getDefaultDatabase();
     const timeColumn = valueDb ? this.getMapKeyProbeTimeColumn(valueDb, valueTable) : undefined;
@@ -2545,7 +2550,24 @@ export class Datasource
           ? ` where ${tc} >= fromUnixTimestamp(${Math.floor(fromMs / 1000)}) and ${tc} <= fromUnixTimestamp(${Math.floor(toMs / 1000)})`
           : ` where ${tc} >= now() - ${ADHOC_PROBE_TIME_WINDOW}`;
     }
-    const rawSql = `select distinct ${selectExpr} from ${source}${whereClause} limit 1000`;
+    let rawSql = `select distinct ${selectExpr} from ${source}${whereClause} limit 1000`;
+    if (!timeColumn && this.readsAdhocJSONColumn(col, source)) {
+      // On another table, a lookup that reads a JSON column reads it for every row it scans, so bound
+      // it like the query builder's value suggestions: by the time range on a time column of the
+      // table keys, else to a sample, with a time cap.
+      const columns = await this.getColumnsCached(valueDb, valueTable);
+      if (columns.length === 0) {
+        // A failed DESC TABLE resolves with no columns. The empty list is not kept, so the next
+        // lookup reads the columns again instead of taking the sample until a reload.
+        this._columnCache.delete(this.columnCacheKey(valueDb, valueTable));
+      }
+      const time = await this.fetchTimeKeyColumn(valueDb, valueTable, columns);
+      rawSql = this.valueSuggestionSql(selectExpr, `${selectExpr} IS NOT NULL`, valueDb, valueTable, {
+        timeColumn: time?.name,
+        timeColumnType: time?.type,
+        timeRange,
+      });
+    }
     const frame = await this.runQuery({ rawSql });
     if (frame.fields?.length === 0) {
       return [];
@@ -2577,23 +2599,36 @@ export class Datasource
   }
 
   /**
+   * The JSON column and path that an ad-hoc key (without its table name) reads, or undefined when
+   * it names no path inside a JSON column of `source`.
+   */
+  private adhocJSONPath(col: string, source: string): { column: string; path: string } | undefined {
+    // Self-describing JSON key minted by getTagKeys: the backtick form carries
+    // its own type, so it resolves with no column cache. Callers strip the
+    // table name, so every dot before the path belongs to the column name.
+    // A legacy dotted JSON key (`col.path`) is resolved via the per-table cache.
+    return parseJSONAdhocKey(col, false) ?? this.asJSONAccess(col, source);
+  }
+
+  /** Whether an ad-hoc key (without its table name) reads a JSON column of `source`, whole or a path inside it. */
+  private readsAdhocJSONColumn(col: string, source: string): boolean {
+    const tableKey = source.includes('.') ? source.split('.')[1] : source;
+    return (
+      this.adhocJSONPath(col, source) !== undefined ||
+      this.attributeColumnsForTable(this.jsonColumnsByTable, tableKey).has(col)
+    );
+  }
+
+  /**
    * Build the SQL column expression for an ad-hoc value lookup: JSON → cast
    * backtick access (an uncast `Dynamic` sub-path reads all-null over the native
    * protocol), Map → bracket access, else the column as-is. Shared by schema-mode
    * and query-mode ($__adhoc_column) so both emit identical, cast-correct access.
    */
   private buildAdhocColumnExpr(col: string, source: string): string {
-    // Self-describing JSON key minted by getTagKeys: the backtick form carries
-    // its own type, so it casts with no column cache. Callers strip the table
-    // name, so every dot before the path belongs to the column name.
-    const mintedJSON = parseJSONAdhocKey(col, false);
-    if (mintedJSON) {
-      return buildJSONPathAccess(mintedJSON.column, mintedJSON.path);
-    }
-    // Legacy dotted JSON key (`col.path`): resolved via the per-table cache.
-    const jsonAccess = this.asJSONAccess(col, source);
-    if (jsonAccess) {
-      return buildJSONPathAccess(jsonAccess.column, jsonAccess.path);
+    const jsonPath = this.adhocJSONPath(col, source);
+    if (jsonPath) {
+      return buildJSONPathAccess(jsonPath.column, jsonPath.path);
     }
     const mapAccess = this.asMapAccess(col, source);
     if (mapAccess) {
