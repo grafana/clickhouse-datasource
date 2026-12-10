@@ -362,12 +362,7 @@ func (h *Clickhouse) Connect(
 		// proceed
 	}
 
-	db := clickhouse.OpenDB(opts)
-
-	// Set connection pool settings
-	db.SetConnMaxLifetime(time.Duration(settings.ConnMaxLifetime) * time.Minute)
-	db.SetMaxIdleConns(settings.MaxIdleConns)
-	db.SetMaxOpenConns(settings.MaxOpenConns)
+	db := openPool(opts, settings)
 
 	// `sqlds` normally calls `db.PingContext()` to check if the connection is alive,
 	// however, as ClickHouse returns its own non-standard `Exception` type, we need
@@ -390,7 +385,42 @@ func (h *Clickhouse) Connect(
 		_ = db.Close()
 		return nil, err
 	}
+
+	// Whether this connection may use the setting is known only once connected, so a connection that
+	// may gets a pool that sends it.
+	if _, set := opts.Settings[flattenedJSONSetting]; !set && acceptsFlattenedJSONSetting(ctx, db) {
+		_ = db.Close()
+		opts.Settings[flattenedJSONSetting] = 1
+		db = openPool(opts, settings)
+	}
 	return db, nil
+}
+
+// openPool opens a connection pool with the pool settings of the data source.
+func openPool(opts *clickhouse.Options, settings Settings) *sql.DB {
+	db := clickhouse.OpenDB(opts)
+	db.SetConnMaxLifetime(time.Duration(settings.ConnMaxLifetime) * time.Minute)
+	db.SetMaxIdleConns(settings.MaxIdleConns)
+	db.SetMaxOpenConns(settings.MaxOpenConns)
+	return db
+}
+
+// flattenedJSONSetting makes ClickHouse send the paths of a JSON column and the types of a Dynamic
+// column that it keeps in shared data as separate sub-columns, which the driver reads. Shared data
+// holds the paths beyond max_dynamic_paths and the types beyond max_types, and a read of several
+// parts in the order of the sorting key can produce it too. Without the setting, a query that reads
+// such a JSON column fails, and such Dynamic values read as bytes.
+const flattenedJSONSetting = "output_format_native_use_flattened_dynamic_and_json_serialization"
+
+// acceptsFlattenedJSONSetting reports whether a query on db may set flattenedJSONSetting. ClickHouse
+// has it from 25.6, and a read-only user or a settings constraint can forbid changing it.
+func acceptsFlattenedJSONSetting(ctx context.Context, db *sql.DB) bool {
+	var one uint8
+	err := db.QueryRowContext(ctx, "SELECT 1 SETTINGS "+flattenedJSONSetting+" = 1").Scan(&one)
+	if err != nil {
+		backend.Logger.Debug("Reading JSON shared data needs "+flattenedJSONSetting+", which the connection may not set", "error", err)
+	}
+	return err == nil
 }
 
 // Converters defines list of data type converters
