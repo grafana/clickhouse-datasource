@@ -1714,6 +1714,45 @@ describe('getFilters', () => {
   });
 });
 
+describe('date filters with a value', () => {
+  const dateFilterSql = (type: string, value: string | undefined): string =>
+    _testExports.getFilters({
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'created',
+          operator: FilterOperator.Equals,
+          type,
+          value,
+        },
+      ],
+    } as QueryBuilderOptions);
+
+  it.each(['Date', 'Date32', 'DateTime', 'DateTime64(3)', 'Nullable(DateTime)'])(
+    'compares a %s column with today() when no value is chosen',
+    (type) => {
+      expect(dateFilterSql(type, undefined)).toEqual('( created = today() )');
+      expect(dateFilterSql(type, '')).toEqual('( created = today() )');
+    }
+  );
+
+  it('does not quote the TODAY label saved by earlier editors as a string literal', () => {
+    expect(dateFilterSql('Date', 'TODAY')).toEqual('( created = today() )');
+  });
+
+  it.each([
+    ['today()', '( created = today() )'],
+    ['yesterday()', '( created = yesterday() )'],
+    ['now()', '( created = now() )'],
+    ['GRAFANA_START_TIME', '( created = $__fromTime )'],
+    ['GRAFANA_END_TIME', '( created = $__toTime )'],
+    ['2024-01-31', "( created = '2024-01-31' )"],
+  ])('renders %s', (value, expected) => {
+    expect(dateFilterSql('DateTime', value)).toEqual(expected);
+  });
+});
+
 describe('isPlainStringValue', () => {
   it.each(['api', 'a b', 'a,b', 'café'])('accepts %j, which escapeValue quotes as is', (value) => {
     expect(isPlainStringValue(value)).toBe(true);

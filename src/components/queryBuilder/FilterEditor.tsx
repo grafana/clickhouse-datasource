@@ -31,7 +31,7 @@ import useUniqueMapKeys from 'hooks/useUniqueMapKeys';
 import useUniqueJSONPaths from 'hooks/useUniqueJSONPaths';
 import { getFilterOperatorsByType } from './filterOperatorOptions';
 import { DurationFilterInput } from './DurationFilterInput';
-import { getFilters, isPlainStringValue } from 'data/sqlGenerator';
+import { DEFAULT_DATE_FILTER_VALUE, getFilters, isPlainStringValue } from 'data/sqlGenerator';
 
 const boolValues: Array<SelectableValue<boolean>> = [
   { value: true, label: 'True' },
@@ -247,7 +247,7 @@ export const FilterValueEditor = (props: {
     return (
       <div data-testid="query-builder-filters-date-value-container">
         <Combobox
-          value={filter.value || 'TODAY'}
+          value={filter.value || DEFAULT_DATE_FILTER_VALUE}
           onChange={(option) => onDateFilterValueChange(option.value)}
           options={toComboboxOptions(dateOptions)}
           width={40}
@@ -527,7 +527,7 @@ export const FilterEditor = (props: {
         type: filterData.type as 'date',
         condition: filter.condition || 'AND',
         operator: FilterOperator.Equals,
-        value: 'TODAY',
+        value: DEFAULT_DATE_FILTER_VALUE,
         label: filterData.label,
       };
     } else {
