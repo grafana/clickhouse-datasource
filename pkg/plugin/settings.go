@@ -423,6 +423,9 @@ func loadHttpHeaders(jsonData map[string]interface{}, secureJsonData map[string]
 	for k, v := range secureJsonData {
 		if v != "" && strings.HasPrefix(k, secureHeaderKeyPrefix) {
 			headerName := strings.TrimSpace(k[len(secureHeaderKeyPrefix):])
+			if headerName == "" {
+				continue
+			}
 			httpHeaders[headerName] = v
 		}
 	}
