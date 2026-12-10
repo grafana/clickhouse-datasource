@@ -13,7 +13,7 @@ import { isCollectionColumnType, isDateTimeColumn } from './views/columnNameHeur
 // example logs with "Include all columns" on). The dropdown menu still lists every column. The
 // builder's column width is driven by its widest row, so a bounded value list also keeps the whole
 // builder from stretching to fit a long column list. MultiSelect wraps its values by default, so
-// bounding this wrapper is enough; no style reaches into the select's internal class names.
+// bounding this wrapper is enough.
 const wrappedColumnValues = css`
   max-width: 760px;
 `;

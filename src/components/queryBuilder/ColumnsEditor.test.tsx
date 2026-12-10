@@ -94,8 +94,6 @@ describe('ColumnsEditor', () => {
     expect(onSelectedColumnsChange).toHaveBeenCalledTimes(0);
   });
 
-  // The width cap used to target a @grafana/ui internal class name, which a Grafana release could
-  // rename without any test failing (#2171).
   it('should cap the chips on its own wrapper and leave the wrapping to MultiSelect', () => {
     const result = render(
       <ColumnsEditor allColumns={allColumns} selectedColumns={selectedColumns} onSelectedColumnsChange={() => {}} />

@@ -35,8 +35,14 @@ test.describe('Columns field width cap (#2171)', () => {
     const lastChip = field.getByText('EventName', { exact: true });
     await expect(lastChip).toBeVisible();
 
-    expect((await field.boundingBox())!.width).toBeLessThanOrEqual(COLUMNS_MAX_WIDTH);
+    const fieldBox = await field.boundingBox();
+    const firstBox = await firstChip.boundingBox();
+    const lastBox = await lastChip.boundingBox();
+    if (fieldBox === null || firstBox === null || lastBox === null) {
+      throw new Error('expected the Columns field and its first and last chips to be laid out');
+    }
+    expect(fieldBox.width).toBeLessThanOrEqual(COLUMNS_MAX_WIDTH);
     // The chips wrap: the last one sits on a lower row than the first.
-    expect((await lastChip.boundingBox())!.y).toBeGreaterThan((await firstChip.boundingBox())!.y);
+    expect(lastBox.y).toBeGreaterThan(firstBox.y);
   });
 });
