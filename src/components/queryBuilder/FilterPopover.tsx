@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Button, Combobox, ComboboxOption, useStyles2 } from '@grafana/ui';
 import { Datasource } from 'data/CHDatasource';
-import { Filter, FilterOperator, SelectedColumn, TableColumn } from 'types/queryBuilder';
+import { Filter, FilterOperator, SelectedColumn, StringFilter, TableColumn } from 'types/queryBuilder';
+import { useValueSuggester } from './FilterEditor';
 import { getFilterOperatorOptions } from './filterOperatorOptions';
 import * as utils from './utils';
 
@@ -12,7 +13,14 @@ interface FilterPopoverProps {
   database: string;
   table: string;
   allColumns: readonly TableColumn[];
+  /**
+   * Every column of the table. `allColumns` leaves out the query's time columns, which the value
+   * suggestions need to bound their lookup by time.
+   */
+  tableColumns: readonly TableColumn[];
   selectedColumns?: readonly SelectedColumn[];
+  /** SQL condition of the query's other filters, which narrows the value suggestions. */
+  otherFilters?: string;
   onAddFilter: (filter: Filter) => void;
   filter?: Filter;
   onClose: () => void;
@@ -107,7 +115,18 @@ const getStyles = (theme: GrafanaTheme2) => ({
 });
 
 export const FilterPopover = (props: FilterPopoverProps) => {
-  const { datasource, database, table, allColumns, selectedColumns, onAddFilter, filter, onClose } = props;
+  const {
+    datasource,
+    database,
+    table,
+    allColumns,
+    tableColumns,
+    selectedColumns,
+    otherFilters,
+    onAddFilter,
+    filter,
+    onClose,
+  } = props;
   const styles = useStyles2(getStyles);
 
   const hintedColumn = filter?.hint ? selectedColumns?.find((column) => column.hint === filter.hint)?.name : undefined;
@@ -171,29 +190,53 @@ export const FilterPopover = (props: FilterPopoverProps) => {
     description: column.type,
   }));
 
+  // The value suggestions of the classic filter editor: bounded by the time range on a time column of
+  // the table keys, else by a sample, narrowed by the other filters and the typed text. A Map or JSON
+  // column gets them once a key or path is picked.
+  const suggestFilter: StringFilter = {
+    filterType: 'custom',
+    key: selectedColumn,
+    mapKey: selectedMapKey,
+    type: selectedColDef?.type || '',
+    condition: 'AND',
+    operator: FilterOperator.Equals,
+    value: '',
+  };
+  const suggestValues = useValueSuggester(
+    {
+      filter: suggestFilter,
+      datasource,
+      database,
+      table,
+      allColumns: tableColumns,
+      columns: selectedColumns,
+      otherFilters,
+    },
+    isMapColumn,
+    isJSONColumn
+  );
+  // Read when the value list loads, so the loader does not change with every render.
+  const suggestValuesRef = useRef(suggestValues);
+  useEffect(() => {
+    suggestValuesRef.current = suggestValues;
+  });
+
   const loadValueOptions = useCallback(
     async (inputValue: string): Promise<Array<ComboboxOption<string>>> => {
-      if (!selectedColumn || !database || !table) {
+      // A Map or JSON column has values once a key or path is picked.
+      if (!selectedColumn || !database || !table || (isKeyedColumn && !selectedMapKey)) {
         return [];
       }
       try {
-        const values =
-          isMapColumn && selectedMapKey
-            ? await datasource.fetchDistinctMapValues(selectedColumn, selectedMapKey, database, table)
-            : !isKeyedColumn
-              ? await datasource.fetchDistinctValues(selectedColumn, database, table)
-              : [];
-
-        const normalizedInput = inputValue.toLowerCase();
-        return values
-          .map(toFilterValueOption)
-          .filter((option) => !normalizedInput || option.value.toLowerCase().includes(normalizedInput));
+        // The suggester matches the typed text on the server.
+        const values = (await suggestValuesRef.current?.(inputValue)) ?? [];
+        return values.map(toFilterValueOption);
       } catch (err) {
         console.error('FilterPopover: failed to load values for column', selectedColumn, err);
         return [];
       }
     },
-    [datasource, database, table, selectedColumn, isMapColumn, isKeyedColumn, selectedMapKey]
+    [database, table, selectedColumn, isKeyedColumn, selectedMapKey]
   );
 
   const noValueNeeded = operator === FilterOperator.IsNull || operator === FilterOperator.IsNotNull;

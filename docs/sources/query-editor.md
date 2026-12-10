@@ -45,7 +45,7 @@ The query editor appears in [Explore](https://grafana.com/docs/grafana/latest/vi
 - **Database** and **Table**: Select the database and table to query from the drop-downs.
 - **Query type**: Select **Table**, **Logs**, **Time series**, or **Traces**. The builder shows options that match the type (for example, time column and value columns for time series; columns, filters, group by, and order by for tables).
 - **Type-specific options**: Configure columns, filters, grouping, sorting, limit (max rows), and (for traces) trace ID. The builder generates the SQL for you.
-- **Filter values**: For a string column with `=`, `!=`, `IN` or `NOT IN`, the value field suggests values as you type, narrowed by the other filters of the query. If the table's partition key or sorting key uses a date or time column, suggestions come from the dashboard time range on that column, preferring the query's time column. Otherwise they come from a sample of up to 100,000 rows. Values with quotes, parentheses, `$`, backslashes or leading or trailing spaces are not suggested. Paths inside `JSON` columns have no value suggestions. You can also type any value.
+- **Filter values**: For a string column with `=`, `!=`, `IN` or `NOT IN`, the value field suggests values as you type, narrowed by the other filters of the query. If the table's partition key or sorting key uses a date or time column, suggestions come from the dashboard time range on that column, preferring the query's time column. Otherwise they come from a sample of up to 100,000 rows. Values with quotes, parentheses, `$`, backslashes or leading or trailing spaces are not suggested. For a path inside a `JSON` column, the field suggests the values of that path. A lookup stops after 5 seconds. You can also type any value.
 - **SQL preview**: At the bottom of the builder, you can see the generated SQL. You can switch to SQL mode to edit it manually.
 
 If the data source is configured in **Single source** mode, the query builder uses the configured logs or traces source as its default database, table, and column mapping.
@@ -55,6 +55,8 @@ If the data source is configured in **Single source** mode, the query builder us
 When a data source is configured in **Single source** mode for logs or traces, the query builder uses a compact editor focused on the configured source. The compact editor omits database, table, and query type controls because those values come from the data source configuration.
 
 For logs, use the search field to filter log message text. Use **Add filter** to add column filters, and use the advanced options to adjust sorting and the result limit.
+
+The value field of **Add filter** suggests values like the query builder's filter values, narrowed by the other filters. For a `Map` or `JSON` column, it suggests values once you pick a key or path.
 
 Compact filters use Grafana's selected time range automatically. The configured time fields are not shown in the filter field list because the query builder manages the time range filter for you.
 
