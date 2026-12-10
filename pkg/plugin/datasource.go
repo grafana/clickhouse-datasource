@@ -13,7 +13,11 @@ import (
 const connectionIdleTTL = 5 * time.Minute
 
 func NewDatasource(ctx context.Context, settings backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	return newSQLDatasource(ctx, settings).NewDatasource(ctx, settings)
+	ds := newSQLDatasource(ctx, settings)
+	if _, err := ds.NewDatasource(ctx, settings); err != nil {
+		return nil, err
+	}
+	return &datasource{SQLDatasource: ds}, nil
 }
 
 func newSQLDatasource(ctx context.Context, settings backend.DataSourceInstanceSettings) *sqlds.SQLDatasource {
