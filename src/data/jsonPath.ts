@@ -65,9 +65,10 @@ export function mintJSONAdhocKey(baseText: string, path: string): string {
 }
 
 // Optional `table.` prefix, the JSON column, then one or more backtick-quoted
-// path segments. The segment body allows escaped chars so a `\`` can't end the
-// match early.
-const JSON_ADHOC_KEY = /^(?:([^.`]+)\.)?([^.`]+)((?:\.`(?:[^`\\]|\\.)*`)+)$/;
+// path segments. Every dot between the table prefix and the first backtick
+// segment belongs to the column name. The segment body allows escaped chars so
+// a `\`` can't end the match early.
+const JSON_ADHOC_KEY = /^(?:([^.`]+)\.)?([^`]+?)((?:\.`(?:[^`\\]|\\.)*`)+)$/;
 // The same key without a table prefix: every dot before the first backtick
 // segment belongs to the column name.
 const UNQUALIFIED_JSON_ADHOC_KEY = /^([^`]+?)((?:\.`(?:[^`\\]|\\.)*`)+)$/;

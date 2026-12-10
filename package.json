@@ -31,7 +31,7 @@
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@grafana/eslint-config": "10.0.3",
-    "@grafana/plugin-e2e": "3.12.0",
+    "@grafana/plugin-e2e": "4.1.1",
     "@grafana/sign-plugin": "4.0.0",
     "@grafana/tsconfig": "2.2.0",
     "@playwright/test": "1.65.2",
@@ -85,12 +85,12 @@
   "overrides": {
     "basic-ftp": "6.2.6",
     "moment": "2.31.0",
-    "picomatch": "4.0.7",
-    "react-router": "6.30.4"
+    "picomatch": "4.0.7"
   },
   "dependencies": {
     "@emotion/css": "11.13.5",
     "@grafana/data": "13.1.12",
+    "@grafana/e2e-selectors": "13.1.12",
     "@grafana/runtime": "13.1.11",
     "@grafana/schema": "13.1.11",
     "@grafana/ui": "13.1.11",
