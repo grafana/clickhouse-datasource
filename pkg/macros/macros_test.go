@@ -178,6 +178,27 @@ func TestMacroTimeInterval(t *testing.T) {
 	assert.Equal(t, "toStartOfInterval(toDateTime(col), INTERVAL 20 second)", got)
 }
 
+func TestMacroTimeIntervalRoundsFractionalSecondsUp(t *testing.T) {
+	tests := []struct {
+		interval time.Duration
+		want     int
+	}{
+		{500 * time.Millisecond, 1},
+		{1500 * time.Millisecond, 2},
+		{2001 * time.Millisecond, 3},
+		{3 * time.Second, 3},
+	}
+	for _, tc := range tests {
+		ctx := makeCtx(time.Time{}, time.Time{}, tc.interval)
+		got, err := TimeInterval(ctx, []string{"col"})
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf("toStartOfInterval(toDateTime(col), INTERVAL %d second)", tc.want), got, tc.interval.String())
+		got, err = IntervalSeconds(ctx, nil)
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf("%d", tc.want), got, tc.interval.String())
+	}
+}
+
 func TestMacroTimeIntervalMs(t *testing.T) {
 	ctx := makeCtx(time.Time{}, time.Time{}, time.Duration(20000000000))
 	got, err := TimeIntervalMs(ctx, []string{"col"})

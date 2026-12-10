@@ -126,14 +126,20 @@ func DateTimeFilter(ctx macropro.QueryContext[struct{}], args []string) (string,
 	return fmt.Sprintf("%s AND %s", dateFilter, timeFilter), nil
 }
 
+// wholeSeconds converts an interval to whole seconds, at least 1. It rounds up
+// so a fractional interval such as a 1500ms per-query min interval never
+// buckets finer than the floor it sets.
+func wholeSeconds(d time.Duration) int64 {
+	return max((int64(d)+int64(time.Second)-1)/int64(time.Second), 1)
+}
+
 // TimeInterval returns a ClickHouse toStartOfInterval expression with seconds precision.
 // $__timeInterval(col) → toStartOfInterval(toDateTime(col), INTERVAL N second)
 func TimeInterval(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__timeInterval", 1, len(args), "$__timeInterval(timeColumn), the bucket size comes from the dashboard interval")
 	}
-	seconds := math.Max(ctx.Interval.Seconds(), 1)
-	return fmt.Sprintf("toStartOfInterval(toDateTime(%s), INTERVAL %d second)", args[0], int(seconds)), nil
+	return fmt.Sprintf("toStartOfInterval(toDateTime(%s), INTERVAL %d second)", args[0], wholeSeconds(ctx.Interval)), nil
 }
 
 // TimeIntervalMs returns a ClickHouse toStartOfInterval expression with milliseconds precision.
@@ -149,8 +155,7 @@ func TimeIntervalMs(ctx macropro.QueryContext[struct{}], args []string) (string,
 // IntervalSeconds returns the query interval in whole seconds (minimum 1).
 // $__interval_s → N
 func IntervalSeconds(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	seconds := math.Max(ctx.Interval.Seconds(), 1)
-	return fmt.Sprintf("%d", int(seconds)), nil
+	return fmt.Sprintf("%d", wholeSeconds(ctx.Interval)), nil
 }
 
 // FromGrafanaInterval converts a Grafana interval variable in <integer><unit> form to
