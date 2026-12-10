@@ -896,6 +896,14 @@ const getLimit = (limit?: number | undefined): string => {
   return '';
 };
 
+/** The comparisons that a row matches when it does not hold the value, such as `!=`. */
+const negatedComparisons = new Set<FilterOperator>([
+  FilterOperator.NotEquals,
+  FilterOperator.NotLike,
+  FilterOperator.NotILike,
+  FilterOperator.NotIn,
+]);
+
 /**
  * Returns the filters in the WHERE clause, excluding the "WHERE" keyword
  */
@@ -929,6 +937,12 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
       // every filter operator works — `IS NULL` still detects missing keys (a plain
       // ::String cast would swallow that signal), and `=` / `!=` / `LIKE` are unaffected.
       column = buildJSONPathAccess(column, filter.mapKey);
+      // A row without the path reads NULL, which no comparison matches. A negated one reads it as an
+      // empty value instead, like a Map key or a typed path does, so it keeps the row unless the
+      // filter excludes the empty value.
+      if (negatedComparisons.has(filter.operator)) {
+        column = `ifNull(${column}, '')`;
+      }
       // Update type so filter value generation routes through the string-aware branches.
       type = 'String';
     }

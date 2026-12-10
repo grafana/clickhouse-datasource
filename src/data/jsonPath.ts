@@ -37,8 +37,11 @@ export function buildJSONPathAccess(column: string, path: string): string {
     .split('.')
     .map((segment) => '`' + escapeJSONPathSegment(segment) + '`')
     .join('.');
-  return `${quoteColumnIfUnsafe(column)}.${segments}::Nullable(String)`;
+  return `${quoteColumnIfUnsafe(column)}.${segments}${JSON_PATH_CAST}`;
 }
+
+/** The cast that ends every expression buildJSONPathAccess builds. */
+export const JSON_PATH_CAST = '::Nullable(String)';
 
 // Inverse of escapeJSONPathSegment: `\X` → `X`.
 export function unescapeJSONPathSegment(segment: string): string {
