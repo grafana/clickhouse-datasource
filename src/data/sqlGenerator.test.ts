@@ -692,6 +692,37 @@ describe('SQL Generator', () => {
     expect(sql).toEqual(expectedSqlParts.join(' '));
   });
 
+  describe('trace ID escaping', () => {
+    const traceOpts = (hasTraceTimestampTable: boolean): QueryBuilderOptions => ({
+      database: 'default',
+      table: 'otel_traces',
+      queryType: QueryType.Traces,
+      columns: [
+        { name: 'TraceId', type: 'String', hint: ColumnHint.TraceId },
+        { name: 'Timestamp', type: 'DateTime64(9)', hint: ColumnHint.Time },
+      ],
+      filters: [],
+      meta: {
+        isTraceIdMode: true,
+        traceId: "a'b\\c",
+        traceDurationUnit: TimeUnit.Nanoseconds,
+        hasTraceTimestampTable,
+      },
+      limit: 1000,
+      orderBy: [],
+    });
+
+    it('escapes quotes and backslashes in the trace ID filter', () => {
+      const sql = generateSql(traceOpts(false));
+      expect(sql).toContain("WHERE traceID = 'a\\'b\\\\c'");
+    });
+
+    it('escapes quotes and backslashes in the trace ID alias used with the timestamp table', () => {
+      const sql = generateSql(traceOpts(true));
+      expect(sql).toContain("WITH 'a\\'b\\\\c' as __gf_trace_id,");
+    });
+  });
+
   it('generates trace ID query with additional fields, flatten nested enabled', () => {
     const opts: QueryBuilderOptions = {
       database: 'default',
