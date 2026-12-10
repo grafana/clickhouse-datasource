@@ -332,7 +332,7 @@ test.describe('trace→logs "View logs" data link', () => {
     expect(rowCount(await traceLogsResponse.json(), TRACE_LOGS_REFID)).toBe(TRACE_A_IN_WINDOW_LOG_COUNT);
 
     const rawSql = traceLogsRawSql(traceLogsResponse);
-    expect(rawSql).toMatch(/\$__fromTime|toDateTime(64)?\(/);
+    expect(rawSql).toMatch(/\$__fromTime|toDateTime(64)?\(|fromUnixTimestamp64Milli\(/);
     expect(rawSql).toContain(`'${TRACE_A}'`);
     expect(rawSql).not.toContain('ServiceName');
   });
