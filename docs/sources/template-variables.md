@@ -235,6 +235,12 @@ The plugin adds ad hoc filters to a query as a filter on the table the query rea
 
 The plugin reads each table's columns with `DESC TABLE` the first time the dashboard filters it. If it can't read them, it applies every filter to that table.
 
+When a filter key is an alias in the query's `SELECT`, the filter tests the aliased expression instead. For example, with `SELECT SeverityText AS level ...`, the filter `level = info` filters on `SeverityText`. This is the filter that **Filter for value** on the `level` field of a logs panel adds.
+
+The filter tests the expression even when the table has a column with the alias's name, as ClickHouse does in the query itself. With `formatReadableSize(memory_usage) AS memory_usage`, **Filter for value** on `1.00 MiB` keeps the rows the panel shows as `1.00 MiB`. A value that the filter lists for `memory_usage` comes from the column, though, and it's compared with the formatted text, as is a typed value such as `> 1000000`. The panel then shows a notice. To filter on the column, choose the key with the table name, such as `query_log.memory_usage`, or give the expression another alias.
+
+The plugin reads aliases from the outer `SELECT` when it reads the table directly, without a `JOIN`. An alias of an aggregate or window function, such as `count() AS total`, isn't a value of a table row. The plugin doesn't filter on that alias, nor on an alias whose expression reads another alias or a name the table doesn't have. A filter on such a key tests the table's column of that name, if there is one.
+
 A panel that leaves filters out shows an info icon in its header. Hover over it to see which filters the panel doesn't apply and why. When Grafana runs with the `perPanelNonApplicableDrilldowns` feature toggle, the panel also lists those filters under its title, struck through.
 
 ## Supported ad hoc filter operators
