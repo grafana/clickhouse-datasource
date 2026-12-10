@@ -11,6 +11,7 @@ import {
 } from 'types/queryBuilder';
 import {
   _testExports,
+  escapeLikeValue,
   generateSql,
   getColumnByHint,
   getColumnIndexByHint,
@@ -18,6 +19,8 @@ import {
   isAggregateQuery,
   isPlainStringValue,
   JSON_SENTINEL_KEY,
+  literalFilterValue,
+  literalLikeFilterValue,
 } from './sqlGenerator';
 
 describe('SQL Generator', () => {
@@ -197,6 +200,25 @@ describe('SQL Generator', () => {
     const sql = generateSql(opts);
     expect(sql).toEqual(expectedSqlParts.join(' '));
   });
+
+  // A doubled quote, or a backslash before a quote, also matches one quote.
+  it.each(["can't connect", "can''t connect", "can\\'t connect"])(
+    'searches the log messages for a quote in %j',
+    (search) => {
+      const opts: QueryBuilderOptions = {
+        database: 'default',
+        table: 'logs',
+        queryType: QueryType.Logs,
+        columns: [
+          { name: 'log_ts', type: 'DateTime', hint: ColumnHint.Time },
+          { name: 'log_body', type: 'String', hint: ColumnHint.LogMessage },
+        ],
+        meta: { logMessageLike: search },
+      };
+
+      expect(generateSql(opts)).toContain(`(body LIKE '%can\\'t connect%')`);
+    }
+  );
 
   it('returns an empty query when a logs query has no selected columns', () => {
     // Cold-load transient in the compact editor: a non-OTel table has no columns until the
@@ -1246,6 +1268,52 @@ describe('escapeValue', () => {
   });
 });
 
+describe('escapeLikeValue', () => {
+  it.each([
+    ['plain text', 'plain text'],
+    ["it's", "it\\'s"],
+    // A doubled quote, or a backslash before a quote, matches one quote.
+    ["it''s", "it\\'s"],
+    ["it\\'s", "it\\'s"],
+    // A backslash that escapes nothing matches itself, a trailing one included.
+    ['C:\\temp\\', 'C:\\\\\\\\temp\\\\\\\\'],
+    // Before a wildcard, a backslash escapes it.
+    ['50\\%', '50\\\\%'],
+    ['a\\_b', 'a\\\\_b'],
+    ['50%', '50%'],
+    // A typed template variable stays one.
+    ['$variable', '$variable'],
+  ])('escapes %j as %j', (value, expected) => {
+    expect(escapeLikeValue(value)).toBe(expected);
+  });
+});
+
+describe('literalFilterValue', () => {
+  it.each([
+    ['checkout', 'checkout'],
+    ['Mozilla/5.0 (X11; Linux x86_64)', "'Mozilla/5.0 (X11; Linux x86_64)'"],
+    ["it's cached", "'it\\'s cached'"],
+    ['C:\\temp\\', "'C:\\\\temp\\\\'"],
+    [' padded ', "' padded '"],
+    // Template interpolation and macro expansion find no `$` or `[[` in the literal.
+    ['took $__interval', "'took \\x24__interval'"],
+    ['[[host]]', "'[\\x5Bhost]]'"],
+  ])('stores %j as %j', (text, expected) => {
+    expect(literalFilterValue(text)).toBe(expected);
+  });
+});
+
+describe('literalLikeFilterValue', () => {
+  it.each([
+    ['timeout', 'timeout'],
+    ['user_id', "'user_id'"],
+    ['100%', "'100%'"],
+    ["it's", "'it\\'s'"],
+  ])('stores %j as %j', (text, expected) => {
+    expect(literalLikeFilterValue(text)).toBe(expected);
+  });
+});
+
 describe('concatQueryParts', () => {
   it('concats query parts', () => {
     const parts = [
@@ -1522,6 +1590,61 @@ describe('getFilters', () => {
     } as QueryBuilderOptions;
     const sql = _testExports.getFilters(options);
     expect(sql).toEqual(`( SpanAttributes['http.method'] LIKE '%GET%' )`);
+  });
+
+  it('escapes a quote and a trailing backslash in a LIKE value', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'message',
+          operator: FilterOperator.Like,
+          type: 'String',
+          value: "it's C:\\temp\\",
+        },
+      ],
+    } as QueryBuilderOptions;
+    expect(_testExports.getFilters(options)).toEqual("( message LIKE '%it\\'s C:\\\\\\\\temp\\\\\\\\%' )");
+  });
+
+  // A value of a log line is stored as a string literal, which a LIKE filter matches as text.
+  it.each([
+    ['Mozilla/5.0 (X11; Linux x86_64)', "( message LIKE '%Mozilla/5.0 (X11; Linux x86\\\\_64)%' )"],
+    ['100%', "( message LIKE '%100\\\\%%' )"],
+    ['C:\\_tmp', "( message LIKE '%C:\\\\\\\\\\\\_tmp%' )"],
+    ['took $__interval', "( message LIKE '%took \\x24\\\\_\\\\_interval%' )"],
+  ])('matches the text of a stored %j in a LIKE filter', (text, expected) => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'message',
+          operator: FilterOperator.Like,
+          type: 'String',
+          value: literalLikeFilterValue(text),
+        },
+      ],
+    } as QueryBuilderOptions;
+    expect(_testExports.getFilters(options)).toEqual(expected);
+  });
+
+  it('escapes a quote in a Map key', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'LogAttributes',
+          mapKey: "user's",
+          operator: FilterOperator.Equals,
+          type: 'Map(String, String)',
+          value: 'x',
+        },
+      ],
+    } as QueryBuilderOptions;
+    expect(_testExports.getFilters(options)).toEqual("( LogAttributes['user\\'s'] = 'x' )");
   });
 
   it('extracts Map value type for mapKey filter with Map(LowCardinality(String), UInt64)', () => {

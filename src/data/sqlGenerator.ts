@@ -443,7 +443,9 @@ const generateLogsQuery = (_options: QueryBuilderOptions): string => {
       queryParts.push('AND');
     }
 
-    queryParts.push(`(${logMessage.alias || logMessage.name} LIKE '%${options.meta!.logMessageLike}%')`);
+    queryParts.push(
+      `(${logMessage.alias || logMessage.name} LIKE '%${likeFilterPattern(String(options.meta!.logMessageLike))}%')`
+    );
   }
 
   const hintsToGroup = new Set([ColumnHint.FilterTime, ColumnHint.Time]);
@@ -735,6 +737,56 @@ export const getTableIdentifier = (database: string, table: string): string => {
  */
 export const escapeCHStringLiteral = (s: string): string => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
+/**
+ * Escapes a typed value for the pattern literal of `LIKE '%…%'`. `%` and `_` stay wildcards, and a
+ * backslash before one of them escapes it; any other backslash matches itself. A doubled quote, or a
+ * backslash before a quote, matches one quote.
+ */
+export const escapeLikeValue = (value: string): string =>
+  escapeCHStringLiteral(value.replace(/''|\\'/g, "'").replace(/\\(?![%_])/g, '\\\\'));
+
+/**
+ * Escapes text for a ClickHouse string literal that Grafana's template interpolation and the backend's
+ * macro expansion leave alone: `$` and `[[` are written as escapes, so neither finds a variable or a
+ * macro in it.
+ */
+const escapeLiteralText = (text: string): string =>
+  escapeCHStringLiteral(text).replace(/\$/g, '\\x24').replace(/\[\[/g, '[\\x5B');
+
+/** The text of a value that is one string literal, as quoteFilterText writes it, or undefined for any other value. */
+export const parseQuotedFilterText = (value: string): string | undefined =>
+  /^'((?:[^'\\]|\\[\s\S])*)'$/
+    .exec(value)?.[1]
+    .replace(/\\x([0-9a-fA-F]{2})|\\([\s\S])/g, (_, hex: string | undefined, char: string) =>
+      hex ? String.fromCharCode(parseInt(hex, 16)) : char
+    );
+
+/** A filter value that matches text: a string literal of it, which getFilters renders as it is. */
+const quoteFilterText = (text: string): string => `'${escapeLiteralText(text)}'`;
+
+/**
+ * The filter value that matches text, such as a value of a log line: the text itself when getFilters
+ * renders it as the same quoted literal (see isPlainStringValue), else a string literal of it.
+ */
+export const literalFilterValue = (text: string): string => (isPlainStringValue(text) ? text : quoteFilterText(text));
+
+/**
+ * The LIKE filter value that matches text: as literalFilterValue makes it, and a string literal also when
+ * the text has a `%` or `_`, which a LIKE filter matches as text rather than as wildcards.
+ */
+export const literalLikeFilterValue = (text: string): string =>
+  /[%_]/.test(text) ? quoteFilterText(text) : literalFilterValue(text);
+
+/**
+ * The pattern literal of `LIKE '%…%'` for a filter value or the log message search. A string literal,
+ * which a value of a log line is stored as, matches its text; any other value is a typed pattern (see
+ * escapeLikeValue).
+ */
+const likeFilterPattern = (value: string): string => {
+  const text = parseQuotedFilterText(value);
+  return text === undefined ? escapeLikeValue(value) : escapeLiteralText(text.replace(/[\\%_]/g, '\\$&'));
+};
+
 export const escapeIdentifier = (id: string): string => {
   return id ? `"${id.replace(/"/g, '""')}"` : '';
 };
@@ -919,7 +971,7 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
     }
 
     if (filter.mapKey && type.startsWith('Map')) {
-      column += `['${filter.mapKey}']`;
+      column += `['${escapeCHStringLiteral(filter.mapKey)}']`;
       // Extract the value type from Map(KeyType, ValueType)
       const valueType = type.match(/Map\(\s*.+\s*,\s*(.+)\s*\)/)?.[1]?.trim() || 'String';
       type = valueType;
@@ -1000,7 +1052,7 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
         filter.operator === FilterOperator.ILike ||
         filter.operator === FilterOperator.NotILike
       ) {
-        filterParts.push(`'%${filter.value || ''}%'`);
+        filterParts.push(`'%${likeFilterPattern(String(filter.value || ''))}%'`);
       } else {
         filterParts.push(escapeValue((filter as StringFilter).value || ''));
       }
