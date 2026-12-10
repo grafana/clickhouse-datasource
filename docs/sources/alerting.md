@@ -38,6 +38,8 @@ Alert rules need numeric values to evaluate. Your ClickHouse query should return
 | **Time series** (time column + numeric column) | Threshold alerts on a metric (for example, average CPU or error count per interval). Use **Reduce** (Last, Max, Mean, and so on) to get a single value from the series. |
 | **Single row, numeric value**                  | Threshold alerts on an aggregate (for example, `SELECT count() FROM errors WHERE ...`). Use **Reduce** > **Last** to use the value.                              |
 
+A time series query can return more than one numeric column, for example `avg(cpu) AS cpu, avg(mem) AS mem`. Each column then becomes a separate alert instance with a `column` label that holds the column name, for example `column=cpu`. Use this label in notification templates and label matchers. Dashboards don't get this label.
+
 Queries that return only text or non-numeric data cannot be used directly for threshold evaluation. Use `count()`, `avg()`, `sum()`, or similar in your SQL so the result is numeric.
 
 Use the **$\_\_timeFilter(column)** macro in your WHERE clause so the query respects the alert rule’s evaluation interval and time range. Refer to the Macros section of the [ClickHouse query editor](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/query-editor/).
