@@ -1146,11 +1146,13 @@ func TestInterpolateMacros(t *testing.T) {
 }
 
 // TestMissingTableMacroIsDownstream proves the downstream classification
-// survives the full sqlds.QueryData path: the interpolator error must land on
+// survives the full QueryData path: the interpolator error must land on
 // the query response with ErrorSourceDownstream, not the plugin default.
 func TestMissingTableMacroIsDownstream(t *testing.T) {
-	ds := sqlds.NewDatasource(&Clickhouse{})
-	ds.Interpolator = interpolateMacros
+	inst, err := NewDatasource(t.Context(), backend.DataSourceInstanceSettings{})
+	require.NoError(t, err)
+	ds := inst.(*Datasource)
+	t.Cleanup(ds.Dispose)
 
 	resp, err := ds.QueryData(t.Context(), &backend.QueryDataRequest{
 		Queries: []backend.DataQuery{{
