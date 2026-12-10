@@ -988,7 +988,9 @@ export class Datasource
       return false;
     }
 
-    const resolved = resolveFilterColumn(query.builderOptions, key);
+    // Same schema lookup as toggleQueryFilter, so a filter it added is reported as active.
+    const knownColumns = this.getCachedColumns(query.builderOptions.database, query.builderOptions.table);
+    const resolved = resolveFilterColumn(query.builderOptions, key, knownColumns);
     const filters = query.builderOptions.filters || [];
 
     return filters.some(
