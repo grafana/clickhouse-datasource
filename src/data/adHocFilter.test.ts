@@ -1129,6 +1129,13 @@ describe('AdHocManager', () => {
       );
     });
 
+    it('keeps the dots of a JSON column name after the table name in a minted JSON key (#2431)', () => {
+      const filters = [{ key: 'events.k8s.attrs.`app`', operator: '=', value: 'api' }] as AdHocVariableFilter[];
+      expect(new AdHocFilter().apply('SELECT count() FROM default.events', filters)).toContain(
+        "additional_table_filters={'default.events' : ' k8s.attrs.`app`::Nullable(String) = \\'api\\' '}"
+      );
+    });
+
     it('still reads the first part of a bracketed or JSON key as the table when keys are table-qualified', () => {
       const filters = [
         { key: "logs.attrs['app']", operator: '=', value: 'cart' },
