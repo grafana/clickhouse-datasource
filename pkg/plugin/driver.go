@@ -823,12 +823,12 @@ func shouldConvertFields(visType data.VisType) bool {
 	return visType != data.VisTypeTrace && visType != data.VisTypeTable && visType != data.VisTypeLogs
 }
 
-// convertNullableJSONFields converts all FieldTypeNullableJSON fields in the given frame to string.
+// convertNullableJSONFields converts all JSON fields (FieldTypeJSON and FieldTypeNullableJSON) in the given frame to string.
 func convertNullableJSONFields(frame *data.Frame) error {
 	var convertedFields []*data.Field
 
 	for _, field := range frame.Fields {
-		if field.Type() == data.FieldTypeJSON {
+		if field.Type().JSON() {
 			newField, err := convertFieldToString(field)
 			if err != nil {
 				return err
@@ -850,7 +850,8 @@ func convertFieldToString(field *data.Field) (*data.Field, error) {
 	newField.SetConfig(field.Config)
 
 	for i := 0; i < field.Len(); i++ {
-		// A FieldTypeJSON field holds json.RawMessage values, not pointers.
+		// A FieldTypeJSON field holds json.RawMessage values; a FieldTypeNullableJSON
+		// field (what LongToWide produces) holds *json.RawMessage, nil for null.
 		var val json.RawMessage
 		switch v := field.At(i).(type) {
 		case json.RawMessage:
