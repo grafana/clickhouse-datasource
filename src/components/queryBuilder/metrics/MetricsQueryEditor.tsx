@@ -48,6 +48,7 @@ import {
 } from 'types/queryBuilder';
 import { selectors } from 'selectors';
 import { buildCompactMetricsDefaults } from '../compactQueryDefaults';
+import { queryTypeLabels } from '../SignalDefaultsNotice';
 import { FilterTagBar } from '../FilterTagBar';
 import { SqlPreview } from '../SqlPreview';
 import { useMinIntervalDraft } from 'components/MinIntervalEditor';
@@ -69,6 +70,12 @@ interface MetricsQueryEditorProps {
   builderOptions: QueryBuilderOptions;
   builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>;
   generatedSql: string;
+  /**
+   * True when the options were built for another single-table data source and picked up while
+   * switching data sources in Explore. They are replaced by an empty metrics query, so a notice
+   * explains why the editor no longer shows what the previous data source had.
+   */
+  isCarriedOver?: boolean;
   range?: TimeRange;
   minInterval?: string;
   onQueryChange?: (builderOptions: QueryBuilderOptions) => void;
@@ -192,6 +199,7 @@ export const MetricsQueryEditor = (props: MetricsQueryEditorProps) => {
     builderOptions,
     builderOptionsDispatch,
     generatedSql,
+    isCarriedOver,
     range,
     minInterval,
     onQueryChange,
@@ -244,12 +252,22 @@ export const MetricsQueryEditor = (props: MetricsQueryEditorProps) => {
     [builderOptionsDispatch]
   );
 
-  // A new or empty query becomes an empty metrics query, which shows the metric browser.
+  // A new or empty query becomes an empty metrics query, which shows the metric browser. One
+  // carried over from a data source with another signal drops its meta with its options: its log
+  // message search text and recorded owner belong to the other data source.
   useEffect(() => {
     if (!metric) {
-      apply({ ...buildCompactMetricsDefaults(datasource), meta: builderOptions.meta }, false);
+      const meta = isCarriedOver ? undefined : builderOptions.meta;
+      apply({ ...buildCompactMetricsDefaults(datasource), meta }, false);
     }
-  }, [apply, builderOptions.meta, datasource, metric]);
+  }, [apply, builderOptions.meta, datasource, isCarriedOver, metric]);
+
+  // A carried-over query was replaced, not merely emptied, so the notice says so until a metric is
+  // picked. The editor mounts on the carried-over query, whose type is captured here: the
+  // replacement is a time series query built by the effect above.
+  const [replacedQueryType] = useState<QueryType | undefined>(() =>
+    isCarriedOver ? builderOptions.queryType : undefined
+  );
 
   // The table follows the data source settings: a query carried over from another data source, or
   // saved before the table names changed, is pointed at this data source's table for its type.
@@ -426,6 +444,15 @@ export const MetricsQueryEditor = (props: MetricsQueryEditorProps) => {
   return (
     <div data-testid="query-editor-section-builder">
       <div data-testid={editorSelectors.root}>
+        {replacedQueryType && !metric?.name && (
+          <Alert
+            severity="info"
+            title={labels.components.signalDefaultsNotice.replacedTitle('metrics')}
+            data-testid={editorSelectors.carriedOverNotice}
+          >
+            {labels.components.signalDefaultsNotice.replacedText(queryTypeLabels[replacedQueryType], 'metrics')}
+          </Alert>
+        )}
         {tables.error && (
           <Alert severity="error" title="Could not list the metric tables">
             {tables.error}
