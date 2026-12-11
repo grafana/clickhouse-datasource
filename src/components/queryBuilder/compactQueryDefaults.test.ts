@@ -142,6 +142,7 @@ describe('single-table location', () => {
     uid?: string;
     logs?: { database?: string; table?: string };
     traces?: { database?: string; table?: string };
+    metrics?: { database?: string };
     defaultDatabase?: string;
     defaultTable?: string;
   }): Datasource => {
@@ -150,6 +151,7 @@ describe('single-table location', () => {
     mockDs.getDefaultLogsTable = jest.fn(() => config.logs?.table);
     mockDs.getDefaultTraceDatabase = jest.fn(() => config.traces?.database);
     mockDs.getDefaultTraceTable = jest.fn(() => config.traces?.table);
+    mockDs.getDefaultMetricsDatabase = jest.fn(() => config.metrics?.database || 'otel');
     mockDs.getDefaultDatabase = jest.fn(() => config.defaultDatabase || '');
     mockDs.getDefaultTable = jest.fn(() => config.defaultTable);
     return mockDs;
@@ -157,12 +159,27 @@ describe('single-table location', () => {
 
   const logsDs = createSingleTableDatasource({ logs: { database: 'otel_v2', table: 'otel_logs' } });
   const tracesDs = createSingleTableDatasource({ traces: { database: 'otel_v2', table: 'otel_traces' } });
+  const metricsDs = createSingleTableDatasource({ metrics: { database: 'otel_metrics' } });
 
   const compactTracesOptions: QueryBuilderOptions = {
     database: 'otel_v2',
     table: 'otel_traces',
     queryType: QueryType.Traces,
     columns: [{ name: 'TraceId', hint: ColumnHint.TraceId }],
+    filters: [],
+  };
+
+  const compactMetricsOptions: QueryBuilderOptions = {
+    database: 'otel_metrics',
+    table: 'otel_metrics_gauge',
+    queryType: QueryType.TimeSeries,
+    metric: {
+      name: 'http_requests',
+      type: MetricType.Gauge,
+      fn: MetricFunction.Avg,
+      aggregation: MetricSeriesAggregation.Avg,
+      groupBy: [],
+    },
     filters: [],
   };
 
@@ -260,6 +277,34 @@ describe('single-table location', () => {
         datasource: logsDs,
         signalType: 'logs',
         expected: false,
+      },
+      {
+        name: 'is true for a time series query that carries a metric arriving at a logs data source',
+        builderOptions: withDatasourceUid(compactMetricsOptions, 'other-ds'),
+        datasource: logsDs,
+        signalType: 'logs',
+        expected: true,
+      },
+      {
+        name: 'is true for a time series query that carries a metric arriving at a traces data source',
+        builderOptions: withDatasourceUid(compactMetricsOptions, 'other-ds'),
+        datasource: tracesDs,
+        signalType: 'traces',
+        expected: true,
+      },
+      {
+        name: 'is false for a logs query already replaced by a metrics query, which keeps its metric',
+        builderOptions: withDatasourceUid(compactMetricsOptions, 'other-ds'),
+        datasource: metricsDs,
+        signalType: 'metrics',
+        expected: false,
+      },
+      {
+        name: 'is true for a logs query arriving at a metrics data source',
+        builderOptions: withDatasourceUid(authoredLogsOptions, 'other-ds'),
+        datasource: metricsDs,
+        signalType: 'metrics',
+        expected: true,
       },
       {
         name: 'is false for a fresh default query',
@@ -669,7 +714,7 @@ describe('metrics signal', () => {
     expect(isMetricsEditorQuery(authoredTimeSeriesOptions)).toBe(false);
   });
 
-  it('never treats metrics queries as carried over logs or traces queries', () => {
+  it('keeps a metrics query carried over to another metrics data source, whose metric names its table', () => {
     const query = { ...buildCompactQueryDefaults(metricsDatasource, 'metrics'), meta: { datasourceUid: 'other' } };
     const datasource = { ...metricsDatasource, uid: 'this' } as unknown as Datasource;
     expect(isQueryFromOtherSingleTableSource(query, datasource, 'metrics')).toBe(false);
