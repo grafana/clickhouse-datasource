@@ -752,6 +752,9 @@ export const JSON_SENTINEL_KEY = '__ch_json__';
 /** Whether getFilters renders the value as the same quoted literal in every value position, with nothing for template interpolation to expand. */
 export const isPlainStringValue = (value: string): boolean => value === value.trim() && !/[$()'"\\]|\[\[/.test(value);
 
+/** The date expression a date filter compares against until another value is chosen. */
+export const DEFAULT_DATE_FILTER_VALUE = 'today()';
+
 const escapeValue = (value: string | number | boolean): string => {
   // Filter values are typed as strings, but JSON-typed attribute columns can
   // carry numeric/boolean values at runtime. Render those unquoted instead of
@@ -989,8 +992,14 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
               filterParts.push('$__toTime');
             }
             break;
+          // Filters saved before the editor defaulted to today() carry the label TODAY as their value.
+          // It is not a date literal, so quoting it makes ClickHouse fail to parse it as a Date.
+          case 'TODAY':
+          case '':
+            filterParts.push(DEFAULT_DATE_FILTER_VALUE);
+            break;
           default:
-            filterParts.push(escapeValue(String((filter as DateFilterWithValue).value || 'TODAY')));
+            filterParts.push(escapeValue(String((filter as DateFilterWithValue).value ?? DEFAULT_DATE_FILTER_VALUE)));
         }
       }
     } else if (isStringFilter(type, filter.operator)) {
