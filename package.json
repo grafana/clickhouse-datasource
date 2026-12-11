@@ -91,7 +91,7 @@
     "@emotion/css": "11.13.5",
     "@grafana/data": "13.1.12",
     "@grafana/e2e-selectors": "13.1.12",
-    "@grafana/runtime": "13.1.11",
+    "@grafana/runtime": "13.1.12",
     "@grafana/schema": "13.1.11",
     "@grafana/ui": "13.1.11",
     "@openfeature/web-sdk": "^1.7.3",
