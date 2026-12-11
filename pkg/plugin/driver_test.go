@@ -298,6 +298,66 @@ func TestWarnUnsupportedTimeSeriesFields(t *testing.T) {
 	})
 }
 
+func TestConvertNullableJSONFields(t *testing.T) {
+	t.Run("graph frame keeps JSON values as strings", func(t *testing.T) {
+		frame := &data.Frame{
+			Meta: &data.FrameMeta{PreferredVisualization: data.VisTypeGraph},
+			Fields: []*data.Field{
+				data.NewField("time", nil, []time.Time{time.Unix(0, 0), time.Unix(60, 0)}),
+				data.NewField("tags", nil, []json.RawMessage{json.RawMessage(`{"a":1}`), nil}),
+				data.NewField("value", nil, []float64{1, 2}),
+			},
+		}
+
+		_, err := (&Clickhouse{}).MutateResponse(context.Background(), data.Frames{frame})
+		require.NoError(t, err)
+
+		tags := frame.Fields[1]
+		assert.Equal(t, data.FieldTypeNullableString, tags.Type())
+		first, ok := tags.At(0).(*string)
+		require.True(t, ok)
+		require.NotNil(t, first)
+		assert.Equal(t, `{"a":1}`, *first)
+		assert.Nil(t, tags.At(1))
+	})
+
+	t.Run("long frame with a string column keeps JSON values as strings", func(t *testing.T) {
+		// A string column becomes a series label in LongToWide, and with the default
+		// FillModeNull the JSON value fields come out as FieldTypeNullableJSON.
+		long := data.NewFrame("",
+			data.NewField("time", nil, []time.Time{time.Unix(0, 0), time.Unix(0, 0), time.Unix(60, 0)}),
+			data.NewField("host", nil, []string{"a", "b", "a"}),
+			data.NewField("tags", nil, []json.RawMessage{json.RawMessage(`{"a":1}`), json.RawMessage(`{"b":2}`), json.RawMessage(`{"a":3}`)}),
+		)
+		long.Meta = &data.FrameMeta{PreferredVisualization: data.VisTypeGraph}
+		wide, err := data.LongToWide(long, &data.FillMissing{Mode: data.FillModeNull})
+		require.NoError(t, err)
+		require.Len(t, wide.Fields, 3)
+		require.Equal(t, data.FieldTypeNullableJSON, wide.Fields[1].Type())
+
+		_, err = (&Clickhouse{}).MutateResponse(context.Background(), data.Frames{wide})
+		require.NoError(t, err)
+
+		strAt := func(f *data.Field, i int) any {
+			v, ok := f.At(i).(*string)
+			require.True(t, ok)
+			if v == nil {
+				return nil
+			}
+			return *v
+		}
+		hostA, hostB := wide.Fields[1], wide.Fields[2]
+		assert.Equal(t, "a", hostA.Labels["host"])
+		assert.Equal(t, "b", hostB.Labels["host"])
+		assert.Equal(t, data.FieldTypeNullableString, hostA.Type())
+		assert.Equal(t, data.FieldTypeNullableString, hostB.Type())
+		assert.Equal(t, `{"a":1}`, strAt(hostA, 0))
+		assert.Equal(t, `{"a":3}`, strAt(hostA, 1))
+		assert.Equal(t, `{"b":2}`, strAt(hostB, 0))
+		assert.Nil(t, strAt(hostB, 1), "a row with no value for the series stays null")
+	})
+}
+
 func TestAssignFlattenedPath(t *testing.T) {
 	t.Run("simple value", func(t *testing.T) {
 		flatMap := make(map[string]any)
