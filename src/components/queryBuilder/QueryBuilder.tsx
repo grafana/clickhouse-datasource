@@ -38,10 +38,11 @@ import { Components as allSelectors } from 'selectors';
 import allLabels from 'labels';
 import {
   buildCompactQueryDefaults,
-  convertCarriedOverQuery,
   convertToSignalDefaults,
+  getSingleTableLocation,
   isCompactQueryTypeMismatch,
   isMetricsEditorQuery,
+  isQueryOnOtherTable,
   isSameQueryOptions,
   shouldBuildCompactQueryDefaults,
   shouldConvertCarriedOverQuery,
@@ -71,6 +72,32 @@ interface QueryBuilderProps {
   onMinIntervalChange?: (minInterval: string) => void;
   onRunQuery?: () => void;
 }
+
+type SignalDefaultsProps = Pick<
+  QueryBuilderProps,
+  'builderOptions' | 'builderOptionsDispatch' | 'datasource' | 'onQueryChange' | 'onRunQuery'
+> & {
+  signalType: SignalType;
+  shouldApply?: () => boolean;
+};
+
+/**
+ * Replaces a query kept from another data source with the options this one builds for its signal,
+ * the way Explore converts a carried-over query, and runs it: Grafana ran the previous query when
+ * the data source changed, so the results shown belong to the other data source's table.
+ */
+const applySignalDefaults = (props: SignalDefaultsProps) => {
+  const { datasource, builderOptions, builderOptionsDispatch, signalType, onQueryChange, onRunQuery, shouldApply } =
+    props;
+  convertToSignalDefaults(datasource, signalType, builderOptions).then((nextOptions) => {
+    if (shouldApply && !shouldApply()) {
+      return;
+    }
+    builderOptionsDispatch(setAllOptions(nextOptions));
+    onQueryChange?.(nextOptions);
+    onRunQuery?.();
+  }, console.error);
+};
 
 export const QueryBuilder = (props: QueryBuilderProps) => {
   const {
@@ -203,19 +230,16 @@ export const QueryBuilder = (props: QueryBuilderProps) => {
     singleTableMode && signalType && isCompactQueryTypeMismatch(builderOptions, signalType)
   );
   const useSignalDefaults = () => {
-    if (!signalType || !offerSignalDefaults) {
-      return;
+    if (signalType) {
+      applySignalDefaults({
+        datasource,
+        builderOptions,
+        builderOptionsDispatch,
+        signalType,
+        onQueryChange,
+        onRunQuery,
+      });
     }
-    convertToSignalDefaults(datasource, signalType, builderOptions).then(
-      (next) => {
-        builderOptionsDispatch(setAllOptions(next));
-        onQueryChange?.(next);
-        // Grafana ran the previous query when the data source changed, so the results belong to
-        // the other data source's table. Run the converted query for this one.
-        onRunQuery?.();
-      },
-      (ex: unknown) => console.error(ex)
-    );
   };
 
   const noticeLabels = allLabels.components.signalDefaultsNotice;
@@ -355,38 +379,30 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
     onRunQueryRef.current = onRunQuery;
   }, [onQueryChange, onRunQuery]);
 
-  // Converting a carried-over query checks its filters against this table's columns. They are
-  // fetched here rather than read from useColumns, which swallows a failed fetch and never
-  // settles. A failed fetch converts with no columns, so only fitting role filters are kept.
-  const { database: targetDatabase, table: targetTable } = baseDefaults;
+  // Converting a carried-over query checks its filters against this table's columns, which
+  // convertToSignalDefaults fetches rather than reads from useColumns: that hook swallows a failed
+  // fetch and never settles, while a failed fetch here converts with no columns, so only fitting
+  // role filters are kept.
   useEffect(() => {
     if (!isCarriedOver) {
       return;
     }
 
     let cancelled = false;
-    const convert = (columns: readonly TableColumn[]) => {
-      if (cancelled) {
-        return;
-      }
-      const defaults = buildCompactQueryDefaults(datasource, signalType, '', columns);
-      // The converted query belongs to this data source now.
-      const nextOptions = withDatasourceUid(convertCarriedOverQuery(builderOptions, defaults, columns), datasource.uid);
-      builderOptionsDispatch(setAllOptions(nextOptions));
-      onQueryChangeRef.current?.(nextOptions);
-      // Grafana already ran the carried-over query against this data source when the user
-      // switched, so the results below belong to the other data source's table. Run again.
-      onRunQueryRef.current?.();
-    };
+    applySignalDefaults({
+      datasource,
+      builderOptions,
+      builderOptionsDispatch,
+      signalType,
+      onQueryChange: (nextOptions) => onQueryChangeRef.current?.(nextOptions),
+      onRunQuery: () => onRunQueryRef.current?.(),
+      shouldApply: () => !cancelled,
+    });
 
-    const columnsRequest = targetTable
-      ? datasource.getColumnsCached(targetDatabase, targetTable)
-      : Promise.resolve<TableColumn[]>([]);
-    columnsRequest.then(convert, () => convert([]));
     return () => {
       cancelled = true;
     };
-  }, [builderOptions, builderOptionsDispatch, datasource, isCarriedOver, signalType, targetDatabase, targetTable]);
+  }, [builderOptions, builderOptionsDispatch, datasource, isCarriedOver, signalType]);
 
   useEffect(() => {
     if (!needsInitialization || isCarriedOver) {
@@ -427,6 +443,16 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
   const activeOptions = needsInitialization
     ? buildCompactQueryDefaults(datasource, signalType, fallbackTable, allColumns)
     : builderOptions;
+
+  // A query may read a table other than the one this data source configures: Grafana keeps the
+  // query as-is when switching between two data sources of this plugin, and a query saved against
+  // another table looks the same, so nothing changes on its own. The user can ask for the
+  // conversion Explore applies, since only they know which of the two the query is.
+  const noticeLabels = allLabels.components.signalDefaultsNotice;
+  const configuredTable = getSingleTableLocation(datasource, signalType).table;
+  const offerTableDefaults = !isCarriedOver && isQueryOnOtherTable(builderOptions, datasource, signalType);
+  const useTableDefaults = () =>
+    applySignalDefaults({ datasource, builderOptions, builderOptionsDispatch, signalType, onQueryChange, onRunQuery });
   const filterColumns = useMemo(() => getCompactFilterColumns(allColumns, activeOptions), [allColumns, activeOptions]);
 
   // Compact defaults take columns from datasource config only, so a non-OTel
@@ -481,6 +507,16 @@ const CompactQueryEditor = (props: CompactQueryEditorProps) => {
 
   return (
     <div data-testid="query-editor-section-builder">
+      {offerTableDefaults && (
+        <SignalDefaultsNotice
+          title={noticeLabels.otherTableTitle(configuredTable)}
+          text={noticeLabels.otherTableText(
+            [builderOptions.database, builderOptions.table].filter(Boolean).join('.'),
+            configuredTable
+          )}
+          onUseDefaults={useTableDefaults}
+        />
+      )}
       {hasNoLogColumns(activeOptions, allColumns) && (
         <NoLogColumnsNotice datasourceUid={datasource.uid} table={activeOptions.table} />
       )}

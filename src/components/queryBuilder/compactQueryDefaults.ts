@@ -135,6 +135,33 @@ export const isSameQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOption
   return isEqual(withoutOwner(a), withoutOwner(b));
 };
 
+/** True when the query's location differs from the one this data source is configured for. */
+const isOnOtherLocation = (
+  builderOptions: QueryBuilderOptions,
+  location: { database: string; table: string }
+): boolean =>
+  builderOptions.table !== location.table ||
+  Boolean(location.database && builderOptions.database !== location.database);
+
+/**
+ * True when a compact query reads a table other than the one this data source is configured for.
+ * A query with no table of its own reads the configured one, and a metrics data source holds one
+ * table per data point type, so a metric names its own. Such a query may have been kept from
+ * another data source or authored on purpose, which cannot be told apart outside Explore.
+ */
+export const isQueryOnOtherTable = (
+  builderOptions: QueryBuilderOptions,
+  datasource: Datasource,
+  signalType: SignalType
+): boolean => {
+  if (signalType === 'metrics' || !builderOptions.table) {
+    return false;
+  }
+
+  const location = getSingleTableLocation(datasource, signalType);
+  return Boolean(location.table) && isOnOtherLocation(builderOptions, location);
+};
+
 /**
  * True when a builder query was carried over from another data source and does not fit this
  * single-table data source: its query type does not match the signal, or it reads a table other
@@ -146,9 +173,8 @@ export const isSameQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOption
  * (a panel opened in Explore, a history entry, a shared link) and is kept.
  *
  * A metrics data source builds time series queries that carry a metric, so a logs or traces query
- * never fits it. Its table is picked per metric and the configured location holds none, which is
- * why the location check below is skipped for that signal. A query that carries a metric fits any
- * metrics data source: the metric it names sets the table to read.
+ * never fits it, and a query that carries a metric fits any metrics data source: the metric it
+ * names sets the table to read.
  *
  * Table queries are never treated as carried over, since a single-table data source does not
  * build them; they were authored and are kept. Neither are queries opened from a trace or log
@@ -172,16 +198,12 @@ export const isQueryFromOtherSingleTableSource = (
     return !builderOptions.metric;
   }
 
-  const { database, table } = getSingleTableLocation(datasource, signalType);
-  if (!table) {
+  const location = getSingleTableLocation(datasource, signalType);
+  if (!location.table) {
     return false;
   }
 
-  return (
-    isCompactQueryTypeMismatch(builderOptions, signalType) ||
-    builderOptions.table !== table ||
-    Boolean(database && builderOptions.database !== database)
-  );
+  return isCompactQueryTypeMismatch(builderOptions, signalType) || isOnOtherLocation(builderOptions, location);
 };
 
 /**
