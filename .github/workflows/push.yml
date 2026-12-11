@@ -31,7 +31,7 @@ jobs:
   ci:
     name: CI
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    uses: grafana/plugin-ci-workflows/.github/workflows/ci.yml@ci-cd-workflows/v12.1.1
+    uses: grafana/plugin-ci-workflows/.github/workflows/ci.yml@ci-cd-workflows/v13.0.1
     permissions:
       contents: read
       id-token: write
