@@ -21,6 +21,12 @@ export interface CHQueryBase extends DataQuery {
   minInterval?: string;
 
   /**
+   * Text typed into a query variable dropdown. Set while the query is prepared for the backend,
+   * never saved with a query; the backend expands it into $__searchFilter.
+   */
+  searchFilter?: string;
+
+  /**
    * REQUIRED by backend for auto selecting preferredVisualizationType.
    * Only used in explore view.
    * src: https://github.com/grafana/sqlds/blob/dda2dc0a54b128961fc9f7885baabf555f3ddfdc/query.go#L36

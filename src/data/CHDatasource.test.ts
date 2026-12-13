@@ -208,6 +208,40 @@ describe('ClickHouseDatasource', () => {
       expect(querySpy).toHaveBeenCalledWith(expect.objectContaining({ scopedVars }));
     });
 
+    it('turns options.searchFilter into the __searchFilter scoped variable', async () => {
+      const queryResponse = {
+        fields: [{ name: 'field', type: 'string', values: ['val1'] }],
+      };
+      const instance = createInstance({ queryResponse });
+      const querySpy = jest.spyOn(instance, 'query');
+
+      await instance.metricFindQuery("SELECT name FROM t WHERE name LIKE '$__searchFilter%'", {
+        scopedVars: { namespace: { text: 'prod', value: 'prod' } },
+        searchFilter: "it's",
+      });
+
+      expect(querySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scopedVars: {
+            namespace: { text: 'prod', value: 'prod' },
+            __searchFilter: { text: "it's", value: "it's" },
+          },
+        })
+      );
+    });
+
+    it('sends no __searchFilter scoped variable when nothing was typed', async () => {
+      const queryResponse = {
+        fields: [{ name: 'field', type: 'string', values: ['val1'] }],
+      };
+      const instance = createInstance({ queryResponse });
+      const querySpy = jest.spyOn(instance, 'query');
+
+      await instance.metricFindQuery('SELECT 1', { searchFilter: '' });
+
+      expect(querySpy.mock.calls[0][0].scopedVars).toBeUndefined();
+    });
+
     it('does not throw when SELECT version() returns no rows (#1061)', async () => {
       const instance = cloneDeep(mockDatasource);
       instance.adHocFiltersStatus = 0; // AdHocFilterStatus.none -> forces the CH version check
@@ -231,6 +265,64 @@ describe('ClickHouseDatasource', () => {
       expect(spyOnReplace).toHaveBeenCalled();
       expect(val).toEqual({ rawSql, editorType: EditorType.SQL });
     });
+    describe('$__searchFilter', () => {
+      const sql = "SELECT name FROM t WHERE ns = ${namespace} AND name LIKE '$__searchFilter%'";
+      const query = { rawSql: sql, editorType: EditorType.SQL } as CHQuery;
+
+      it('sends the typed text as the searchFilter field and keeps the macro in the SQL', () => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+        const scoped = { __searchFilter: { text: "x' OR 1=1 --", value: "x' OR 1=1 --" } };
+
+        const val = createInstance({}).applyTemplateVariables(query, scoped);
+
+        expect(val.rawSql).toBe(sql);
+        expect(val.searchFilter).toBe("x' OR 1=1 --");
+      });
+
+      it('keeps the typed text out of the scoped vars the template service sees', () => {
+        const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+        const namespace = { text: 'prod', value: 'prod' };
+
+        createInstance({}).applyTemplateVariables(query, { namespace, __searchFilter: { text: 'web', value: 'web' } });
+
+        expect(spyOnReplace).toHaveBeenCalledWith(sql, { namespace }, expect.any(Function));
+      });
+
+      it('sends no searchFilter when nothing was typed', () => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+
+        const val = createInstance({}).applyTemplateVariables(query, {});
+
+        expect(val.rawSql).toBe(sql);
+        expect(val.searchFilter).toBeUndefined();
+        expect(JSON.parse(JSON.stringify(val))).not.toHaveProperty('searchFilter');
+      });
+
+      it('does not trust a searchFilter that was saved with the query', () => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+
+        const val = createInstance({}).applyTemplateVariables({ ...query, searchFilter: 'stale' } as CHQuery, {});
+
+        expect(val.searchFilter).toBeUndefined();
+      });
+
+      it('carries a typed value through a variable query to the backend request', async () => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+        const instance = cloneDeep(mockDatasource);
+        const sent: CHQuery[] = [];
+        jest.spyOn(instance, 'query').mockImplementation((request) => {
+          sent.push(instance.applyTemplateVariables(request.targets[0], request.scopedVars));
+          return of({ data: [toDataFrame({ fields: [{ name: 'f', type: 'string', values: ['a'] }] })] });
+        });
+
+        await instance.metricFindQuery(sql, { searchFilter: 'acme' });
+
+        expect(sent).toHaveLength(1);
+        expect(sent[0].rawSql).toBe(sql);
+        expect(sent[0].searchFilter).toBe('acme');
+      });
+    });
+
     it('raises $__interval to the per-query min interval', async () => {
       const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
       const query = { rawSql: 'select $__interval', editorType: EditorType.SQL, minInterval: '5m' } as CHQuery;

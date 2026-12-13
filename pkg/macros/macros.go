@@ -340,12 +340,32 @@ const clickHouseComments = macropro.LineComment | macropro.BlockComment | macrop
 // statement rather than a single token. Their output contains ordinary
 // $__timeInterval and $__timeFilter calls, which the macropro pass below then
 // expands like any other macro.
+//
+// $__searchFilter expands to an empty string here. Use
+// InterpolateWithSearchFilter to supply the text typed into a variable dropdown.
 func Interpolate(rawSQL string, q *sqlutil.Query) (string, error) {
+	return InterpolateWithSearchFilter(rawSQL, q, "")
+}
+
+// InterpolateWithSearchFilter is Interpolate with a value for $__searchFilter,
+// the text the user typed into a query variable dropdown. The value is escaped
+// for a single-quoted string literal, and a query that uses the macro anywhere
+// else is rejected, so the typed text cannot change the shape of the SQL.
+func InterpolateWithSearchFilter(rawSQL string, q *sqlutil.Query, searchFilterValue string) (string, error) {
 	sql, err := expandStatementMacros(rawSQL, q)
 	if err != nil {
 		return rawSQL, err
 	}
-	return macropro.Interpolate(sql, ClickHouseMacros, contextFrom(q), macropro.WithComments(clickHouseComments))
+	macroSet := ClickHouseMacros
+	if strings.Contains(sql, searchFilterMacro) {
+		if err := checkSearchFilterQuoting(sql); err != nil {
+			return rawSQL, err
+		}
+		macroSet = macropro.MergeMacros(ClickHouseMacros, macropro.MacroMap[struct{}]{
+			"searchFilter": searchFilter(searchFilterValue),
+		})
+	}
+	return macropro.Interpolate(sql, macroSet, contextFrom(q), macropro.WithComments(clickHouseComments))
 }
 
 // RemoveQuotesInArgs removes all quotes from macro arguments.

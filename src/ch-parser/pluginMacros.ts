@@ -135,6 +135,13 @@ export const pluginMacros: PluginMacro[] = [
     example: '$__lttb(auto, EventTime, Latency) FROM requests',
   },
   {
+    name: '$__searchFilter',
+    isFunction: false,
+    documentation:
+      'Replaced by the text typed into a query variable drop-down, escaped for use inside a single-quoted string. Empty when nothing is typed. Write it inside single quotes',
+    example: "name LIKE '$__searchFilter%'",
+  },
+  {
     name: '$__adHocFilters',
     isFunction: true,
     documentation:

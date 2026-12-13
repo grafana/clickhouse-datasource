@@ -413,6 +413,27 @@ describe('CHVariableSupport', () => {
     );
   });
 
+  it('forwards the typed dropdown text untouched so the datasource can send it to the backend', async () => {
+    const datasource = buildDatasource();
+    const support = new CHVariableSupport(datasource);
+    const typed = "o'brien \\ %";
+    const scopedVars = { __searchFilter: { text: typed, value: typed } };
+    const request = {
+      targets: [
+        {
+          refId: 'v',
+          queryType: 'sql' as CHVariableQueryType,
+          rawSql: "SELECT n FROM t WHERE n LIKE '$__searchFilter%'",
+        },
+      ],
+      range: { from: new Date(), to: new Date() },
+      scopedVars,
+    };
+    await firstValueFrom(support.query(request as unknown as DataQueryRequest<CHVariableQuery>));
+    const options = (datasource.metricFindQuery as jest.Mock).mock.calls[0][1];
+    expect(options.scopedVars.__searchFilter.value).toBe(typed);
+  });
+
   it('forwards scopedVars for a legacy string target', async () => {
     const datasource = buildDatasource();
     const support = new CHVariableSupport(datasource);

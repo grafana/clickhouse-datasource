@@ -146,6 +146,37 @@ The second argument to `$__conditionalAll` must be a plain variable reference (`
 
 See the [ClickHouse query editor](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/query-editor/) Macros section for the full list of macros.
 
+## Filter options as you type with `$__searchFilter`
+
+For a variable with a large number of options, or one whose options come from an external API, you can let ClickHouse do the filtering instead of fetching every option and filtering in the browser. Put the `$__searchFilter` macro in the variable query. It's replaced with the text the user has typed into the variable drop-down.
+
+```sql
+SELECT name
+FROM hosts
+WHERE name LIKE '$__searchFilter%'
+ORDER BY name
+LIMIT 100
+```
+
+Typing `web` runs the query with `name LIKE 'web%'`. When nothing has been typed, the macro is replaced with an empty string, so the example above becomes `name LIKE '%'` and matches every host.
+
+The macro is written inside a single-quoted string, because it's replaced with the typed text escaped for use in one. It doesn't add the quotes itself, so you can place it in the middle of a pattern or a URL:
+
+```sql
+SELECT tenant.name AS __text, tenant.name AS __value
+FROM url(
+    concat('https://api.example.com/tenants/?name__isw=', encodeURLComponent('$__searchFilter'), '&limit=100'),
+    JSONAsObject
+)
+ARRAY JOIN json.results[] AS tenant
+```
+
+A few things to know:
+
+- Quotes, backslashes, and control characters in the typed text are escaped, and the text is never read as a macro or as SQL. A query that uses `$__searchFilter` outside single quotes (for example `WHERE name = $__searchFilter`, or inside double quotes, backticks, or a `$$` string) is rejected with an error.
+- `%` and `_` that the user types are not escaped, so they still act as `LIKE` wildcards. A typed backslash is doubled in the literal, so inside a `LIKE` pattern ClickHouse reads it as an escape character.
+- The macro takes no arguments and only has a value in a variable query. In a panel query, written inside single quotes, it's replaced with an empty string.
+
 ## Query examples
 
 | Use case                                     | Query                                                                                                                                             |
