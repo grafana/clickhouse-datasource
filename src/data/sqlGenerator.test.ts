@@ -19,6 +19,7 @@ import {
   isPlainStringValue,
   JSON_SENTINEL_KEY,
 } from './sqlGenerator';
+import { getQueryOptionsFromSql } from 'components/queryBuilder/utils';
 
 describe('SQL Generator', () => {
   it('generates simple table query', () => {
@@ -1722,5 +1723,94 @@ describe('isPlainStringValue', () => {
 
   it.each(['$x', '(', 'x)', "O'Brien", 'say "hi"', 'c\\d', '[[v]]', ' pad', 'pad '])('rejects %j', (value) => {
     expect(isPlainStringValue(value)).toBe(false);
+  });
+});
+
+describe('column names that need quoting outside the column list', () => {
+  const table: QueryBuilderOptions = {
+    database: 'db',
+    table: 'events',
+    queryType: QueryType.Table,
+    mode: BuilderMode.Aggregate,
+    columns: [{ name: 'Service Name' }],
+    aggregates: [{ aggregateType: AggregateType.Count, column: 'id', alias: 'total' }],
+    groupBy: ['Service Name'],
+    filters: [
+      {
+        filterType: 'custom',
+        key: 'Service Name',
+        type: 'String',
+        condition: 'AND',
+        operator: FilterOperator.Equals,
+        value: 'cart',
+      },
+    ],
+    orderBy: [{ name: 'Service Name', dir: OrderByDirection.ASC }],
+  };
+
+  it('quotes a name with a space in the WHERE, GROUP BY and ORDER BY clauses', () => {
+    expect(generateSql(table)).toBe(
+      `SELECT "Service Name", count(id) as total FROM "db"."events" WHERE ( "Service Name" = 'cart' ) GROUP BY "Service Name" ORDER BY "Service Name" ASC`
+    );
+  });
+
+  it('reads the generated SQL back into the same builder options', () => {
+    const sql = generateSql(table);
+    const options = getQueryOptionsFromSql(sql);
+    expect(options.groupBy).toEqual(['Service Name']);
+    expect(options.orderBy).toEqual([{ name: 'Service Name', dir: OrderByDirection.ASC }]);
+    expect(options.filters).toEqual([
+      { key: 'Service Name', operator: FilterOperator.Equals, value: 'cart', type: 'string' },
+    ]);
+    expect(generateSql(options)).toBe(sql);
+  });
+
+  it('quotes the Map column of a Map key filter', () => {
+    const options: QueryBuilderOptions = {
+      ...table,
+      mode: BuilderMode.List,
+      aggregates: [],
+      groupBy: [],
+      orderBy: [],
+      filters: [
+        {
+          filterType: 'custom',
+          key: 'Resource Attributes',
+          mapKey: 'host',
+          type: 'Map(String, String)',
+          condition: 'AND',
+          operator: FilterOperator.Equals,
+          value: 'a',
+        },
+      ],
+    };
+    expect(generateSql(options)).toContain(`WHERE ( "Resource Attributes"['host'] = 'a' )`);
+  });
+
+  it('quotes the group by columns of a time series query', () => {
+    const options: QueryBuilderOptions = {
+      database: 'db',
+      table: 'events',
+      queryType: QueryType.TimeSeries,
+      mode: BuilderMode.Trend,
+      columns: [{ name: 'Timestamp', type: 'DateTime', hint: ColumnHint.Time }],
+      aggregates: [{ aggregateType: AggregateType.Count, column: 'id', alias: 'total' }],
+      groupBy: ['Service Name'],
+    };
+    expect(generateSql(options)).toBe(
+      `SELECT $__timeInterval(Timestamp) as "time", "Service Name", count(id) as total FROM "db"."events" GROUP BY "Service Name", time`
+    );
+  });
+
+  it.each([
+    'count(id)',
+    '"Service Name"',
+    "Attributes['a b']",
+    '`Service Name`',
+    'toStartOfHour(Timestamp) as hour',
+    'plain_name',
+  ])('leaves %s as written', (name) => {
+    const options: QueryBuilderOptions = { ...table, orderBy: [{ name, dir: OrderByDirection.DESC }] };
+    expect(generateSql(options)).toContain(`ORDER BY ${name} DESC`);
   });
 });

@@ -502,7 +502,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
       return;
     }
 
-    selectParts.push(g);
+    selectParts.push(quoteColumnName(g));
   });
 
   // (v3) aggregate selections go AFTER group by
@@ -529,7 +529,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
 
   if ((options.groupBy?.length || 0) > 0) {
     const groupByTime = timeColumn !== undefined ? `, ${timeColumn.alias}` : '';
-    queryParts.push(`${options.groupBy!.join(', ')}${groupByTime}`);
+    queryParts.push(`${options.groupBy!.map(quoteColumnName).join(', ')}${groupByTime}`);
   } else if (hasAggregates && timeColumn) {
     queryParts.push(timeColumn.alias!);
   }
@@ -570,7 +570,7 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
     selectParts.push(getColumnIdentifier(timeColumn));
   }
 
-  options.groupBy?.forEach((g) => selectParts.push(g));
+  options.groupBy?.forEach((g) => selectParts.push(quoteColumnName(g)));
 
   options.aggregates?.forEach((agg) => {
     const alias = getAggregateAlias(agg.alias);
@@ -594,7 +594,7 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
   queryParts.push('GROUP BY');
   if ((options.groupBy?.length || 0) > 0) {
     const groupByTime = timeColumn !== undefined ? `, ${timeColumn.alias}` : '';
-    queryParts.push(`${options.groupBy!.join(', ')}${groupByTime}`);
+    queryParts.push(`${options.groupBy!.map(quoteColumnName).join(', ')}${groupByTime}`);
   } else if (timeColumn) {
     queryParts.push(timeColumn.alias!);
   }
@@ -663,7 +663,7 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
 
   if (isAggregateMode && (options.groupBy?.length || 0) > 0) {
     queryParts.push('GROUP BY');
-    queryParts.push(options.groupBy!.join(', '));
+    queryParts.push(options.groupBy!.map(quoteColumnName).join(', '));
   }
 
   const orderBy = getOrderBy(options);
@@ -722,6 +722,18 @@ const getColumnIdentifier = (col: SelectedColumn): string => {
   }
 
   return colName;
+};
+
+/**
+ * Quotes a column name that ClickHouse would not read as one identifier (it has a space or a colon), for the
+ * ORDER BY, GROUP BY and WHERE clauses. Anything that already is an expression or a quoted name, such as
+ * count(x), "a b", a['k'] or an `as` alias, is left as it is.
+ */
+const quoteColumnName = (name: string): string => {
+  if (/[()"'`[\]]/.test(name) || /\sas\s/i.test(name)) {
+    return name;
+  }
+  return /[\s:]/.test(name) ? escapeIdentifier(name) : name;
 };
 
 export const getTableIdentifier = (database: string, table: string): string => {
@@ -850,6 +862,8 @@ const getOrderBy = (options: QueryBuilderOptions, hintsToGroup?: Set<ColumnHint>
         return;
       }
 
+      colName = quoteColumnName(colName);
+
       const inHintGroup = o.hint && hintsToGroup?.has(o.hint);
 
       if (inHintGroup) {
@@ -919,7 +933,7 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
     }
 
     if (filter.mapKey && type.startsWith('Map')) {
-      column += `['${filter.mapKey}']`;
+      column = `${quoteColumnName(column)}['${filter.mapKey}']`;
       // Extract the value type from Map(KeyType, ValueType)
       const valueType = type.match(/Map\(\s*.+\s*,\s*(.+)\s*\)/)?.[1]?.trim() || 'String';
       type = valueType;
@@ -931,6 +945,8 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
       column = buildJSONPathAccess(column, filter.mapKey);
       // Update type so filter value generation routes through the string-aware branches.
       type = 'String';
+    } else {
+      column = quoteColumnName(column);
     }
 
     filterParts.push(column);
