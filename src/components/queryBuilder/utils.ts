@@ -315,7 +315,13 @@ function getIntFilter(filters: Filter[], i: number, e: ExprInteger): number {
     filters[i] = { ...filters[i], key: e.value.toString() } as Filter;
     return i;
   }
-  filters[i] = { ...filters[i], value: e.value, type: 'int' } as Filter;
+  // A single-value IN is a list of one, as for strings, so that the SQL gets its parentheses back. Like the
+  // items getListFilter reads, the integer stays a number, so it is written back unquoted.
+  if ([FilterOperator.In, FilterOperator.NotIn].includes(filters[i].operator)) {
+    filters[i] = { ...filters[i], value: [e.value], type: 'string' } as unknown as Filter;
+  } else {
+    filters[i] = { ...filters[i], value: e.value, type: 'int' } as Filter;
+  }
   i++;
   return i;
 }

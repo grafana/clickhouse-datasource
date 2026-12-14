@@ -773,6 +773,19 @@ describe('getQueryOptionsFromSql', () => {
     });
   });
 
+  describe('IN and NOT IN lists of integers', () => {
+    it.each([
+      { operator: FilterOperator.In, sql: 'SELECT id FROM "db"."foo" WHERE ( id IN (1, 2) )', value: [1, 2] },
+      { operator: FilterOperator.NotIn, sql: 'SELECT id FROM "db"."foo" WHERE ( id NOT IN (1, 2) )', value: [1, 2] },
+      { operator: FilterOperator.In, sql: 'SELECT id FROM "db"."foo" WHERE ( id IN (7) )', value: [7] },
+      { operator: FilterOperator.NotIn, sql: 'SELECT id FROM "db"."foo" WHERE ( id NOT IN (7) )', value: [7] },
+    ])('keeps the integers of $sql as a list and generates the same SQL', ({ operator, sql, value }) => {
+      const options = getQueryOptionsFromSql(sql);
+      expect(options.filters).toEqual([{ key: 'id', operator, value, type: 'string' }]);
+      expect(generateSql(options)).toBe(sql);
+    });
+  });
+
   describe('a time series query taken to SQL and back', () => {
     const timeRange: DateFilterWithoutValue = {
       filterType: 'custom',

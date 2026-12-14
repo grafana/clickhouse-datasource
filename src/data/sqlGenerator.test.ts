@@ -1453,6 +1453,13 @@ describe('getFilters', () => {
 
     const enumType = "Enum8('x' = 1, 'y' = 2)";
 
+    it('renders numbers read back from SQL as unquoted list items', () => {
+      const options = {
+        filters: [{ condition: 'AND', filterType: 'custom', key: 'col', operator, type: 'string', value: [1, 2] }],
+      } as unknown as QueryBuilderOptions;
+      expect(_testExports.getFilters(options)).toEqual(`( col ${operator} (1, 2) )`);
+    });
+
     it('wraps a multi-value variable in parentheses on an Enum column', () => {
       // A multi-value variable interpolates to 'x','y', which is only valid inside the parentheses.
       const options = {
