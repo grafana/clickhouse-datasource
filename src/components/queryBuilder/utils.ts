@@ -2,9 +2,11 @@ import {
   astVisitor,
   Expr,
   ExprBinary,
+  ExprBool,
   ExprCall,
   ExprInteger,
   ExprList,
+  ExprNumeric,
   ExprRef,
   ExprString,
   ExprUnary,
@@ -197,6 +199,12 @@ function getFiltersFromAst(expr: Expr, timeField: string): Filter[] {
         case 'integer':
           i = getIntFilter(filters, i, e);
           break;
+        case 'numeric':
+          i = getNumericFilter(filters, i, e);
+          break;
+        case 'boolean':
+          i = getBooleanFilter(filters, i, e);
+          break;
         case 'unary':
           notFlag = getUnaryFilter(e, notFlag, i, filters);
           map.super().expr(e);
@@ -316,6 +324,26 @@ function getIntFilter(filters: Filter[], i: number, e: ExprInteger): number {
     return i;
   }
   filters[i] = { ...filters[i], value: e.value, type: 'int' } as Filter;
+  i++;
+  return i;
+}
+
+function getNumericFilter(filters: Filter[], i: number, e: ExprNumeric): number {
+  if (!filters[i].key) {
+    filters[i] = { ...filters[i], key: e.value.toString() } as Filter;
+    return i;
+  }
+  filters[i] = { ...filters[i], value: e.value, type: 'float' } as Filter;
+  i++;
+  return i;
+}
+
+function getBooleanFilter(filters: Filter[], i: number, e: ExprBool): number {
+  if (!filters[i].key) {
+    filters[i] = { ...filters[i], key: String(e.value) } as Filter;
+    return i;
+  }
+  filters[i] = { ...filters[i], value: e.value, type: 'boolean' } as Filter;
   i++;
   return i;
 }

@@ -773,6 +773,40 @@ describe('getQueryOptionsFromSql', () => {
     });
   });
 
+  describe('decimal and boolean values', () => {
+    it.each([
+      { sql: 'SELECT id FROM "db"."foo" WHERE ( price >= 1.5 )', operator: FilterOperator.GreaterThanOrEqual },
+      { sql: 'SELECT id FROM "db"."foo" WHERE ( price != 0.25 )', operator: FilterOperator.NotEquals },
+      { sql: 'SELECT id FROM "db"."foo" WHERE ( price < -2.5 )', operator: FilterOperator.LessThan },
+    ])('keeps the decimal of $sql and generates the same SQL', ({ sql, operator }) => {
+      const options = getQueryOptionsFromSql(sql);
+      expect(options.filters).toEqual([
+        { key: 'price', operator, value: Number(sql.match(/-?\d+\.\d+/)![0]), type: 'float' },
+      ]);
+      expect(generateSql(options)).toBe(sql);
+    });
+
+    it.each([
+      { sql: 'SELECT id FROM "db"."foo" WHERE ( active = true )', operator: FilterOperator.Equals, value: true },
+      { sql: 'SELECT id FROM "db"."foo" WHERE ( active != false )', operator: FilterOperator.NotEquals, value: false },
+    ])('keeps the boolean of $sql and generates the same SQL', ({ sql, operator, value }) => {
+      const options = getQueryOptionsFromSql(sql);
+      expect(options.filters).toEqual([{ key: 'active', operator, value, type: 'boolean' }]);
+      expect(generateSql(options)).toBe(sql);
+    });
+
+    it('starts a new filter after a decimal', () => {
+      const options = getQueryOptionsFromSql(
+        `SELECT id FROM "db"."foo" WHERE price >= 1.5 AND active = true AND name = 'a'`
+      );
+      expect(options.filters?.map((f) => [f.key, f.operator, 'value' in f ? f.value : undefined])).toEqual([
+        ['price', FilterOperator.GreaterThanOrEqual, 1.5],
+        ['active', FilterOperator.Equals, true],
+        ['name', FilterOperator.Equals, 'a'],
+      ]);
+    });
+  });
+
   describe('a time series query taken to SQL and back', () => {
     const timeRange: DateFilterWithoutValue = {
       filterType: 'custom',
