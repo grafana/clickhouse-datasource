@@ -128,6 +128,13 @@ describe('isNumberType', () => {
     expect(isNumberType('datetime')).toBe(false);
     expect(isNumberType('Nullable')).toBe(false);
   });
+
+  // A JSON column's type lists its typed paths, which can name a number type or have "int" in a path name.
+  it('returns false for JSON types, whatever their typed paths', () => {
+    expect(isNumberType('JSON(`count` Int64)')).toBe(false);
+    expect(isNumberType('JSON(max_dynamic_paths=256, `http.endpoint` String)')).toBe(false);
+    expect(isNumberType('json(`ratio` Float64, `total` Decimal(10, 2))')).toBe(false);
+  });
 });
 
 describe('isJsonType', () => {
