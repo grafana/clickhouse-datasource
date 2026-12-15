@@ -773,3 +773,27 @@ func TestLoadSettingsHttpHeadersWrongTypeDoesNotPanic(t *testing.T) {
 		assert.Empty(t, got.HttpHeaders)
 	})
 }
+
+func TestLoadSettingsStringPort(t *testing.T) {
+	tests := []struct {
+		description string
+		port        string
+		want        int64
+	}{
+		{description: "plain", port: "9000", want: 9000},
+		{description: "leading zero is decimal, not octal", port: "09000", want: 9000},
+		{description: "leading zeros stay decimal", port: "010", want: 10},
+		{description: "surrounding whitespace", port: " 8443 ", want: 8443},
+	}
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			got, err := LoadSettings(context.Background(), backend.DataSourceInstanceSettings{
+				JSONData: []byte(`{"host": "foo", "port": "` + tt.port + `"}`),
+			})
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.Equal(t, tt.want, got.Port)
+		})
+	}
+}
