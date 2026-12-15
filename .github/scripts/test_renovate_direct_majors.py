@@ -110,6 +110,24 @@ class GoTest(unittest.TestCase):
         new = gomod([("x.io/a", "v0.0.0-20260101000000-abcdefabcdef")])
         self.assertEqual(self.majors(old, new), [])
 
+    def test_indirect_marker_follows_go_rules(self):
+        old = "module m\nrequire x.io/a v0.2.0\n"
+        new = "module m\nrequire x.io/a v1.0.0 // previously indirect\n"
+        self.assertEqual(self.majors(old, new), ["x.io/a"])
+        new = "module m\nrequire x.io/a v1.0.0 // indirect; keep\n"
+        self.assertEqual(self.majors(old, new), [])
+
+    def test_quoted_path_matches(self):
+        old = "module m\nrequire x.io/a v1.0.0\n"
+        new = 'module m\nrequire "x.io/a" v2.0.0\n'
+        self.assertEqual(self.majors(old, new), ["x.io/a"])
+
+    def test_malformed_version_refers(self):
+        with self.assertRaises(m.Refer):
+            m.go_majors(gomod([("x.io/a", "v1.0.0")]), gomod([("x.io/a", "v1.2.3oops")]), "go.mod")
+        with self.assertRaises(m.Refer):
+            m.go_majors(gomod([("x.io/a", "v1.0.0")]), "module m\nrequire `x.io/a` v1.0.0\n", "go.mod")
+
     def test_unreadable_require_refers(self):
         with self.assertRaises(m.Refer):
             m.go_majors(gomod([("x.io/a", "v1.0.0")]), "module m\nrequire (\n\tx.io/a\n)\n", "go.mod")
@@ -137,13 +155,18 @@ class RangeTest(unittest.TestCase):
             "1.2.3": {(1, 1)}, "^1.2.3": {(1, 1)}, "~1.2.3": {(1, 1)}, "1.x": {(1, 1)}, "1": {(1, 1)},
             "^0.2.3": {(0, 0)}, "*": {(0, inf)}, "": {(0, inf)}, ">=1.2.0": {(1, inf)}, ">1": {(2, inf)},
             ">1.2": {(1, inf)}, "<2.0.0": {(0, 1)}, "<2.1.0": {(0, 2)}, "<=2": {(0, 2)},
-            ">=1.0.0 <3.0.0": {(1, 2)}, ">= 1.0.0 < 3": {(1, 2)}, "^1 || ^2": {(1, 1), (2, 2)},
+            ">=1.0.0 <3.0.0": {(1, 2)}, ">= 1.0.0 < 3": {(1, 2)}, "^1 || ^2": {(1, 2)}, "^1 || ^3": {(1, 1), (3, 3)},
+            "^0.0": {(0, 0)}, "^0": {(0, 0)}, "~1": {(1, 1)}, "<=1.2": {(0, 1)}, ">=2.7 <2.6": set(),
             "1.0.0 - 2.3.4": {(1, 2)}, "1.0.0-beta.1": {(1, 1)}, "^2.0.0-rc.1": {(2, 2)},
             "1.2.3+build.5": {(1, 1)}, "v1.2.3": {(1, 1)},
         }
         for spec, want in cases.items():
             with self.subTest(spec=spec):
                 self.assertEqual(set(self.s(spec)), want)
+
+    def test_intersection_at_version_precision(self):
+        self.assertNotEqual(self.s("^1 || >=2.7 <2.6"), self.s("^1 || >=2.4 <2.6"))
+        self.assertEqual(self.s("1 || 2"), self.s(">=1 <3"))
 
     def test_unsupported(self):
         for spec in ("latest", "file:../x", "workspace:*", "git+https://x/y.git", "github:a/b", "link:../x",
@@ -195,6 +218,17 @@ class NpmTest(unittest.TestCase):
         new = pj(peerDependencies={"a": "*"}, dependencies={"a": "^2"})
         self.assertEqual(self.majors(old, new), ["a"])
 
+    def test_swap_between_sections(self):
+        old = pj(devDependencies={"a": "^1"}, peerDependencies={"a": "^2"})
+        new = pj(devDependencies={"a": "^2"}, peerDependencies={"a": "^1"})
+        self.assertEqual(self.majors(old, new), ["a", "a"])  # one per section
+
+    def test_alias_swap_between_sections_refers(self):
+        old = pj(devDependencies={"a": "npm:x@^1"}, peerDependencies={"a": "npm:y@^1"})
+        new = pj(devDependencies={"a": "npm:y@^1"}, peerDependencies={"a": "npm:x@^1"})
+        with self.assertRaises(m.Refer):
+            self.majors(old, new)
+
     def test_section_move_same_major_passes(self):
         self.assertEqual(self.majors(pj(devDependencies={"a": "^1.2"}), pj(dependencies={"a": "^1.2"})), [])
 
@@ -240,7 +274,8 @@ class NpmTest(unittest.TestCase):
         self.assertEqual(self.majors(pj(resolutions={"x": "^4"}), pj(resolutions={"x": "^5"})), ["resolutions:x"])
 
     def test_invalid_json_refers(self):
-        for bad in ("{", "[]", json.dumps({"dependencies": []}), json.dumps({"dependencies": {"a": 1}})):
+        for bad in ("{", "[]", json.dumps({"dependencies": []}), json.dumps({"dependencies": {"a": 1}}),
+                    json.dumps({"dependencies": None}), json.dumps({"overrides": None}), json.dumps({"packageManager": None})):
             with self.subTest(bad=bad):
                 with self.assertRaises(m.Refer):
                     self.majors(pj(), bad)
@@ -344,6 +379,16 @@ class FetchTest(unittest.TestCase):
                      json.dumps({"merge_base_commit": {"sha": MB}, "files": [{"status": "modified"}]})):
             with self.subTest(body=body):
                 self.assertEqual(run_main(FakeGh([], {}, compare_override=body))["status"], "refer")
+
+    def test_non_json_compare_refers(self):
+        self.assertEqual(run_main(FakeGh([], {}, compare_override="<html>"))["status"], "refer")
+
+    def test_invalid_utf8_manifest_refers(self):
+        gh = FakeGh([{"filename": "package.json", "status": "modified"}],
+                    {("package.json", MB): pj(), ("package.json", HEAD): b"\xff\xfe{}"})
+        r = run_main(gh)
+        self.assertEqual(r["status"], "refer")
+        self.assertIn("UTF-8", r["reason"])
 
     def test_compare_failure_retries(self):
         gh = FakeGh([], {}, fail={"/compare/": (1, "gh: Server Error (HTTP 502)")})

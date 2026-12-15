@@ -58,11 +58,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          # A manual run from any branch but the default one only reports what
-          # it would do: no reruns, and nothing is handed to the decide job, so
-          # no Claude session, bot token or PR write. That is how a change to
-          # this workflow is tried out before it merges.
-          DRY_RUN: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
           # Give up after this many attempts per run; if the infrastructure
           # keeps cancelling the same job, a human should look at it.
           MAX_ATTEMPTS: 3
@@ -73,11 +68,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          mapfile -t candidates < <(
-            gh pr list --author 'app/renovate-sh-app' --state open --limit 100 \
+          # A manual run from any branch but the default one only reports what
+          # it would do: no reruns, and nothing is handed to the decide job, so
+          # no Claude session, bot token or PR write. That is how a change to
+          # this workflow is tried out before it merges. Compared here rather
+          # than in an expression, which would ignore case. Schedules always
+          # run on the default branch.
+          dry_run=false
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            default_branch=$(gh api "repos/$GH_REPO" --jq .default_branch)
+            if [ "$GITHUB_REF" != "refs/heads/$default_branch" ]; then
+              dry_run=true
+              echo "Dry run: $GITHUB_REF is not the default branch."
+            fi
+          fi
+
+          if ! list=$(gh pr list --author 'app/renovate-sh-app' --state open --limit 100 \
               --json number,headRefName \
-              --jq '.[] | select(.headRefName | startswith("renovate/")) | .number'
-          )
+              --jq '.[] | select(.headRefName | startswith("renovate/")) | .number'); then
+            echo "::error::Could not list renovate PRs."
+            exit 1
+          fi
+          mapfile -t candidates <<<"$list"
 
           # A marker counts only as the last non-blank line of a bot comment,
           # exactly as the writers below produce it. Comment text above it can
@@ -96,7 +108,11 @@ jobs:
           for pr in "${candidates[@]:-}"; do
             [ -n "$pr" ] || continue
 
-            pr_data=$(gh pr view "$pr" --json headRefOid,baseRefOid,labels,latestReviews,comments)
+            if ! pr_data=$(gh pr view "$pr" --json headRefOid,baseRefOid,labels,latestReviews,comments); then
+              echo "::error::PR #$pr: could not read it; leaving it for the next sweep"
+              errors=1
+              continue
+            fi
             sha=$(jq -r '.headRefOid' <<<"$pr_data")
             base_sha=$(jq -r '.baseRefOid' <<<"$pr_data")
 
@@ -146,12 +162,16 @@ jobs:
               # so nudge it here and pick the PR up on a later sweep. A run that
               # concluded `failure` with fail-fast cancelling its other legs has
               # nothing cancelled to rerun, so count what was actually rerun.
-              runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$sha&per_page=100" \
-                --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]')
+              if ! runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$sha&per_page=100" \
+                  --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]'); then
+                echo "::error::PR #$pr: could not list its workflow runs; leaving it for the next sweep"
+                errors=1
+                continue
+              fi
               rerun_ids=$(jq -r --argjson max "$MAX_ATTEMPTS" \
                 '.[] | select(.status == "completed" and .conclusion == "cancelled" and .run_attempt < $max) | .id' \
                 <<<"$runs")
-              if [ -n "$rerun_ids" ] && [ "$DRY_RUN" = true ]; then
+              if [ -n "$rerun_ids" ] && [ "$dry_run" = true ]; then
                 echo "PR #$pr: dry run, would rerun cancelled runs $(tr '\n' ' ' <<<"$rerun_ids")"
               elif [ -n "$rerun_ids" ]; then
                 while read -r id; do
@@ -230,7 +250,7 @@ jobs:
               '. + [{number: $pr, sha: $sha, mode: $mode}]' <<<"$selected")
           done
 
-          if [ "$DRY_RUN" = true ]; then
+          if [ "$dry_run" = true ]; then
             echo "Dry run, would decide: $selected"
             selected='[]'
           fi

@@ -62,9 +62,19 @@ def clean(s, limit=80):
 
 
 def run_gh(args):
-    """Run `gh` with an argument list. Returns (exit code, stdout, stderr)."""
-    p = subprocess.run(["gh", *args], capture_output=True, text=True)
-    return p.returncode, p.stdout, p.stderr
+    """Run `gh` with an argument list. Returns (exit code, stdout bytes, stderr)."""
+    p = subprocess.run(["gh", *args], capture_output=True)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+
+
+def as_text(out, what):
+    """Decode a response that arrived; undecodable content is not transient."""
+    if isinstance(out, str):
+        return out
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refer("{} is not valid UTF-8".format(what))
 
 
 def fetch_file(gh, repo, path, ref):
@@ -73,7 +83,7 @@ def fetch_file(gh, repo, path, ref):
     )
     code, out, err = gh(["api", "-H", "Accept: application/vnd.github.raw", api])
     if code == 0:
-        return out
+        return as_text(out, clean(path))
     if "(HTTP 404)" in err:
         raise Refer("{} is missing at {}".format(clean(path), ref[:12]))
     raise Retry("could not read {} at {}: {}".format(clean(path), ref[:12], clean(err.strip(), 120)))
@@ -85,9 +95,9 @@ def manifest_pairs(gh, repo, base, head):
     if code != 0:
         raise Retry("could not compare {} and {}: {}".format(base[:12], head[:12], clean(err.strip(), 120)))
     try:
-        cmp = json.loads(out)
+        cmp = json.loads(as_text(out, "the compare response"))
     except ValueError:
-        raise Retry("the compare response was not JSON")
+        raise Refer("the compare response was not JSON")
     if not isinstance(cmp, dict):
         raise Refer("the compare response was not an object")
     mb = (cmp.get("merge_base_commit") or {}).get("sha") if isinstance(cmp.get("merge_base_commit"), dict) else None
@@ -122,8 +132,8 @@ def manifest_pairs(gh, repo, base, head):
 
 # ---------------------------------------------------------------------- Go
 
-GO_REQ = re.compile(r"^(\S+)\s+(v\S+)$")
-GO_VER = re.compile(r"^v(\d+)\.\d+\.\d+")
+GO_REQ = re.compile(r"^(\S+)\s+(\S+)$")
+GO_VER = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 
 def parse_gomod(text, path):
@@ -152,9 +162,17 @@ def parse_gomod(text, path):
                 continue
             body = m.group(3)
         m = GO_REQ.match(body)
-        if not m or not GO_VER.match(m.group(2)):
+        mod = m.group(1) if m else ""
+        if mod.startswith('"') and mod.endswith('"') and len(mod) > 1:
+            try:
+                mod = json.loads(mod)
+            except ValueError:
+                mod = ""
+        if not m or not mod or mod[0] in "\"`" or not GO_VER.match(m.group(2)):
             raise Refer("{} line {} is not a require this check can read".format(clean(path), n))
-        reqs[m.group(1)] = (m.group(2), "indirect" in comment)
+        # Go's own rule: the comment is exactly "indirect", or starts "indirect;".
+        note = comment.strip()
+        reqs[mod] = (m.group(2), note == "indirect" or note.startswith("indirect;"))
     if block is not None:
         raise Refer("{} has an unterminated block".format(clean(path)))
     return reqs
@@ -209,6 +227,8 @@ def go_majors(old_text, new_text, path):
 
 VER = r"v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
 VER_RE = re.compile("^" + VER + "$")
+OPS = r"(\^|~|>=|<=|>|<|=)"
+ZERO, TOP = (0, 0, 0), (INF, 0, 0)
 
 
 class Unsupported(Exception):
@@ -216,72 +236,114 @@ class Unsupported(Exception):
 
 
 def parse_ver(s):
+    """([major, minor, patch] with None for a wildcard or missing part, prerelease)."""
     m = VER_RE.match(s)
     if not m:
         raise Unsupported(s)
-    parts = []
-    for g in m.group(1, 2, 3):
-        parts.append(None if g is None or g in "xX*" else int(g))
-    # After a wildcard every later part is a wildcard too.
-    for i in range(1, 3):
+    parts = [None if g is None or g in "xX*" else int(g) for g in m.group(1, 2, 3)]
+    for i in (1, 2):  # after a wildcard, every later part is one too
         if parts[i - 1] is None:
             parts[i] = None
     return parts, m.group(4)
 
 
-def comparator_interval(tok):
-    """Majors admitted by one comparator, as (lo, hi) inclusive; hi may be INF."""
-    m = re.match(r"^(\^|~|>=|<=|>|<|=)?\s*(.+)$", tok)
+def floor_of(parts):
+    """The lowest version a partial version matches."""
+    return tuple(0 if p is None else p for p in parts)
+
+
+def above(parts):
+    """The first version above every version a partial version matches."""
+    x, y, z = parts
+    if x is None:
+        return TOP
+    if y is None:
+        return (x + 1, 0, 0)
+    if z is None:
+        return (x, y + 1, 0)
+    return (x, y, z + 1)
+
+
+def comparator(tok):
+    """Versions one comparator admits, as a half-open interval [lo, hi)."""
+    m = re.match("^" + OPS + r"?\s*(.+)$", tok)
     op, ver = m.group(1) or "", m.group(2)
-    (x, y, z), pre = parse_ver(ver)
+    parts, pre = parse_ver(ver)
     if pre and op in (">", ">=", "<", "<="):
         # npm's prerelease rules make bound comparators admit prereleases of
         # the bound's own version; this check does not model them.
         raise Unsupported(tok)
+    x, y, z = parts
     if x is None:
         if op in ("", "=", "^", "~", ">=", "<="):
-            return (0, INF)
+            return ZERO, TOP
         raise Unsupported(tok)
-    if op in ("", "=", "^", "~"):
-        return (x, x)
+    lo = floor_of(parts)
+    if op in ("", "="):
+        return lo, above(parts)
+    if op == "^":
+        if x > 0 or y is None:
+            return lo, (x + 1, 0, 0)
+        if y > 0 or z is None:
+            return lo, (0, y + 1, 0)
+        return lo, (0, 0, z + 1)
+    if op == "~":
+        return lo, (x + 1, 0, 0) if y is None else (x, y + 1, 0)
     if op == ">=":
-        return (x, INF)
+        return lo, TOP
     if op == ">":
-        # `>1` means `>=2.0.0`; `>1.2` and `>1.2.3` still admit major 1.
-        return (x + 1 if y is None else x, INF)
-    if op == "<=":
-        return (0, x)
-    # op == "<": `<X.0.0` admits nothing in major X.
-    return (0, x if (y or 0) > 0 or (z or 0) > 0 else x - 1)
+        return above(parts), TOP
+    if op == "<":
+        return ZERO, lo
+    return ZERO, above(parts)  # "<="
 
 
-def admitted_majors(spec):
-    """Set of admitted majors as a frozenset of (lo, hi) intervals."""
+def admitted_intervals(spec):
+    """Versions a range admits, as a list of half-open intervals."""
     spec = spec.strip()
     if spec in ("", "*", "x", "X"):
-        return frozenset([(0, INF)])
-    out = set()
+        return [(ZERO, TOP)]
+    out = []
     for alt in spec.split("||"):
         alt = alt.strip()
         if not alt:
             raise Unsupported(spec)
         hy = re.match(r"^(\S+)\s+-\s+(\S+)$", alt)
         if hy:
-            (a, _, _), pa = parse_ver(hy.group(1))
-            (b, _, _), pb = parse_ver(hy.group(2))
-            if pa or pb or a is None:
+            (pa, prea), (pb, preb) = parse_ver(hy.group(1)), parse_ver(hy.group(2))
+            if prea or preb:
                 raise Unsupported(spec)
-            out.add((a, INF if b is None else b))
-            continue
-        # Join "op ver" written with a space ("> 1.2") before splitting.
-        toks = re.sub(r"(\^|~|>=|<=|>|<|=)\s+", r"\1", alt).split()
-        lo, hi = 0, INF
-        for t in toks:
-            a, b = comparator_interval(t)
-            lo, hi = max(lo, a), min(hi, b)
-        if lo <= hi:
-            out.add((lo, hi))
-    return frozenset(out)
+            lo, hi = floor_of(pa), above(pb)
+        else:
+            # Join "op ver" written with a space ("> 1.2") before splitting.
+            lo, hi = ZERO, TOP
+            for t in re.sub(OPS + r"\s+", r"\1", alt).split():
+                a, b = comparator(t)
+                lo, hi = max(lo, a), min(hi, b)
+        if lo < hi:
+            out.append((lo, hi))
+    return out
+
+
+def merge_majors(spans):
+    """Sorted, merged (first, last) major ranges; adjacent ranges join."""
+    out = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return tuple(out)
+
+
+def admitted_majors(spec):
+    """Majors a range admits, as merged (first, last) ranges; last may be INF."""
+    spans = []
+    for lo, hi in admitted_intervals(spec):
+        last = INF if hi[0] == INF else (hi[0] if hi[1:] != (0, 0) else hi[0] - 1)
+        if last >= lo[0]:
+            spans.append((lo[0], last))
+    return merge_majors(spans)
 
 
 def npm_identity(name, spec):
@@ -305,9 +367,9 @@ def npm_entries(doc, path):
         raise Refer("{} is not a JSON object".format(clean(path)))
     direct, extra = {}, {}
     for sec in DIRECT_SECTIONS:
-        val = doc.get(sec)
-        if val is None:
+        if sec not in doc:
             continue
+        val = doc[sec]
         if not isinstance(val, dict) or not all(isinstance(v, str) for v in val.values()):
             raise Refer("{} has a {} that is not a map of strings".format(clean(path), sec))
         for name, spec in val.items():
@@ -325,13 +387,13 @@ def npm_entries(doc, path):
             raise Refer("{} has a {} entry that is not a string or map".format(clean(path), sec))
 
     for sec in ("overrides", "resolutions"):
-        val = doc.get(sec)
-        if val is not None:
+        if sec in doc:
+            val = doc[sec]
             if not isinstance(val, dict):
                 raise Refer("{} has a {} that is not a map".format(clean(path), sec))
             walk("", val, sec)
-    pm = doc.get("packageManager")
-    if pm is not None:
+    if "packageManager" in doc:
+        pm = doc["packageManager"]
         if not isinstance(pm, str) or "@" not in pm.lstrip("@"):
             raise Refer("{} has a packageManager this check can't read".format(clean(path)))
         at = pm.rfind("@")
@@ -361,12 +423,14 @@ def npm_majors(old_text, new_text, path):
     found = []
 
     def union(decls):
-        s = set()
-        for _, _, vspec, raw in decls:
-            s |= majors_of(vspec, raw, path)
-        return s
+        return merge_majors([r for _, _, vspec, raw in decls for r in majors_of(vspec, raw, path)])
+
+    def show(decls):
+        return " ".join("{} {}".format(sec, describe(raw)) for sec, _, _, raw in decls)
 
     for name in sorted(set(od) & set(nd)):
+        if {i for _, i, _, _ in od[name]} != {i for _, i, _, _ in nd[name]}:
+            raise Refer("{} in {} now points at a different package".format(clean(name), clean(path)))
         old_d, new_d = list(od[name]), list(nd[name])
         # Declarations that didn't change pair with themselves.
         for d in list(old_d):
@@ -375,18 +439,21 @@ def npm_majors(old_text, new_text, path):
                 new_d.remove(d)
         if not old_d and not new_d:
             continue
-        if not old_d or not new_d:
-            # A declaration was only added or only dropped (say a new peer
-            # range): compare everything declared for the name.
-            if union(od[name]) != union(nd[name]):
-                found.append((name, " ".join(describe(r) for _, _, _, r in od[name]),
-                              " ".join(describe(r) for _, _, _, r in nd[name])))
+        # Then the same section on both sides (a key appears once per section).
+        old_by, new_by = {d[0]: d for d in old_d}, {d[0]: d for d in new_d}
+        for sec in sorted(set(old_by) & set(new_by)):
+            o, n = old_by[sec], new_by[sec]
+            if o[1] != n[1]:
+                raise Refer("{} in {} now points at a different package".format(clean(name), clean(path)))
+            if union([o]) != union([n]):
+                found.append((name, show([o]), show([n])))
+        # What is left moved between sections, or was added or dropped.
+        rest_old = [d for s, d in old_by.items() if s not in new_by]
+        rest_new = [d for s, d in new_by.items() if s not in old_by]
+        if not (rest_old or rest_new):
             continue
-        if {i for _, i, _, _ in old_d} != {i for _, i, _, _ in new_d}:
-            raise Refer("{} in {} now points at a different package".format(clean(name), clean(path)))
-        if union(old_d) != union(new_d):
-            found.append((name, " ".join(describe(r) for _, _, _, r in old_d),
-                          " ".join(describe(r) for _, _, _, r in new_d)))
+        if union(od[name]) != union(nd[name]) or (rest_old and rest_new and union(rest_old) != union(rest_new)):
+            found.append((name, show(rest_old or od[name]), show(rest_new or nd[name])))
     for key in sorted(set(oe) & set(ne)):
         (oi, ov, oraw), (ni, nv, nraw) = oe[key], ne[key]
         if oraw == nraw:
