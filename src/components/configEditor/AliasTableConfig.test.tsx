@@ -72,7 +72,7 @@ describe('AliasTableConfig', () => {
         aliasTable: 'query_log_aliases',
       },
     ];
-    expect(onAliasTablesChange).toHaveBeenCalledWith(expect.objectContaining(expected));
+    expect(onAliasTablesChange).toHaveBeenLastCalledWith(expected);
   });
 
   it('should call onAliasTablesChange when entry is removed', () => {
@@ -111,6 +111,6 @@ describe('AliasTableConfig', () => {
       },
     ];
     expect(onAliasTablesChange).toHaveBeenCalledTimes(1);
-    expect(onAliasTablesChange).toHaveBeenCalledWith(expect.objectContaining(expected));
+    expect(onAliasTablesChange).toHaveBeenLastCalledWith(expected);
   });
 });
