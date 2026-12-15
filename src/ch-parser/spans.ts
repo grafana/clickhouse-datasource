@@ -409,7 +409,7 @@ function isExpressionOperand(token: Token | undefined, side: 'before' | 'after')
   return token.type === TokenType.BareWord && EXPRESSION_OPERATOR_KEYWORDS.some((k) => token.matchKeyword(k));
 }
 
-export function scanTopLevelSelect(sql: string): ScanResult {
+function scanTokenDepths(sql: string): { tokens: DepthToken[] } | { problem: SelectShapeProblem } {
   const lexer = new Lexer(sql);
   const significant: DepthToken[] = [];
   const brackets: TokenType[] = [];
@@ -418,7 +418,7 @@ export function scanTopLevelSelect(sql: string): ScanResult {
   while (true) {
     const token = lexer.nextToken();
     if (token.isError()) {
-      return { ok: false, problem: SelectShapeProblem.LexError };
+      return { problem: SelectShapeProblem.LexError };
     }
     if (token.isEnd()) {
       break;
@@ -430,7 +430,7 @@ export function scanTopLevelSelect(sql: string): ScanResult {
     const closes = CLOSERS.get(token.type);
     if (closes !== undefined) {
       if (brackets.pop() !== closes) {
-        return { ok: false, problem: SelectShapeProblem.Unbalanced };
+        return { problem: SelectShapeProblem.Unbalanced };
       }
       depth--;
     }
@@ -444,8 +444,71 @@ export function scanTopLevelSelect(sql: string): ScanResult {
   }
 
   if (depth !== 0) {
-    return { ok: false, problem: SelectShapeProblem.Unbalanced };
+    return { problem: SelectShapeProblem.Unbalanced };
   }
+  return { tokens: significant };
+}
+
+/** The SELECTs of a top-level UNION, when a trailing settings clause can be appended. */
+export function splitTopLevelUnion(sql: string): string[] {
+  const scanned = scanTokenDepths(sql);
+  if ('problem' in scanned) {
+    return [];
+  }
+  const tokens = scanned.tokens;
+  while (tokens.at(-1)?.token.type === TokenType.Semicolon) {
+    tokens.pop();
+  }
+  const topLevel = tokens.filter(({ depth }) => depth === 0);
+  if (
+    tokens.some(({ token }) => token.type === TokenType.Semicolon || token.matchKeyword('SETTINGS')) ||
+    topLevel.at(-2)?.token.matchKeyword('FORMAT') ||
+    topLevel.some(({ token }, i) => token.matchKeyword('INTO') && topLevel[i + 1]?.token.matchKeyword('OUTFILE'))
+  ) {
+    return [];
+  }
+
+  const branches: string[] = [];
+  let branchStart = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const { token, depth } = tokens[i];
+    if (depth !== 0 || !isSetOperator(token, tokens[i + 1]?.token, tokens[i + 2]?.token)) {
+      continue;
+    }
+    if (!token.matchKeyword('UNION')) {
+      return [];
+    }
+    branches.push(unwrappedSelect(sql, tokens.slice(branchStart, i)));
+    if (tokens[i + 1]?.token.matchKeyword('ALL') || tokens[i + 1]?.token.matchKeyword('DISTINCT')) {
+      i++;
+    }
+    branchStart = i + 1;
+  }
+  if (branches.length === 0) {
+    return [];
+  }
+  branches.push(unwrappedSelect(sql, tokens.slice(branchStart)));
+  return branches;
+}
+
+function unwrappedSelect(sql: string, tokens: DepthToken[]): string {
+  const topLevel = tokens.filter(({ depth }) => depth === 0);
+  if (
+    topLevel.length === 2 &&
+    topLevel[0].token.type === TokenType.OpeningRoundBracket &&
+    topLevel[1].token.type === TokenType.ClosingRoundBracket
+  ) {
+    return sql.slice(topLevel[0].token.end, topLevel[1].token.begin);
+  }
+  return tokens.length ? sql.slice(tokens[0].token.begin, tokens[tokens.length - 1].token.end) : '';
+}
+
+export function scanTopLevelSelect(sql: string): ScanResult {
+  const scanned = scanTokenDepths(sql);
+  if ('problem' in scanned) {
+    return { ok: false, problem: scanned.problem };
+  }
+  const significant = scanned.tokens;
   if (!significant.length) {
     return { ok: false, problem: SelectShapeProblem.NotSingleSelect };
   }

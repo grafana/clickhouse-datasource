@@ -2246,9 +2246,9 @@ export class Datasource
     const tables = new Set(
       statements
         .filter((sql) => !ADHOC_FILTERS_MACRO.test(sql))
-        .map((sql) => this.adHocFilter.resolveTargetTable(sql))
+        .flatMap((sql) => this.adHocFilter.resolveTargetTables(sql))
         // A table name still holding a variable cannot be described.
-        .filter((table) => table !== '' && !table.includes('$') && !this.adHocFilter.hasTableColumns(table))
+        .filter((table) => !table.includes('$') && !this.adHocFilter.hasTableColumns(table))
     );
     if (tables.size === 0) {
       return undefined;
@@ -2257,8 +2257,7 @@ export class Datasource
   }
 
   // Records the columns of `table` on the AdHocFilter. When DESC TABLE fails the
-  // table stays unknown, so its queries keep every filter and the next request
-  // tries again.
+  // table stays unknown and the next request tries again.
   private fetchAdHocTableColumns(table: string): Promise<void> {
     let pending = this.adHocColumnFetches.get(table);
     if (!pending) {

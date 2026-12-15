@@ -5343,6 +5343,53 @@ describe('ClickHouseDatasource', () => {
       expect(sent).toHaveLength(2);
     });
 
+    it('describes every UNION branch table once and only applies filters shared by all branches', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const fromLogs = 'SELECT ServiceName FROM otel.otel_logs';
+      const sql = `${fromLogs} UNION ALL SELECT ServiceName FROM otel.otel_traces UNION ALL ${fromLogs}`;
+
+      const response = await lastValueFrom(ds.query(panelRequest(sql)));
+
+      expect(described.sort()).toEqual(['DESC TABLE "otel"."otel_logs"', 'DESC TABLE "otel"."otel_traces"']);
+      expect(sent).toEqual([
+        `${sql}\nsettings additional_table_filters={'otel.otel_logs' : ' ServiceName = \\'frontend-proxy\\' ', 'otel.otel_traces' : ' ServiceName = \\'frontend-proxy\\' '}`,
+      ]);
+      expect(response.data[0].meta?.notices?.[0].text).toContain('otel.otel_traces has no column LogAttributes.');
+    });
+
+    it('retries an unknown UNION branch schema and keeps every branch unfiltered', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const sql = 'SELECT ServiceName FROM otel.otel_traces UNION ALL SELECT ServiceName FROM otel.otel_unknown';
+
+      await lastValueFrom(ds.query(panelRequest(sql)));
+      await lastValueFrom(ds.query(panelRequest(sql)));
+
+      expect(described.sort()).toEqual([
+        'DESC TABLE "otel"."otel_traces"',
+        'DESC TABLE "otel"."otel_unknown"',
+        'DESC TABLE "otel"."otel_unknown"',
+      ]);
+      expect(sent).toEqual([sql, sql]);
+    });
+
+    it('does not describe UNION branch tables when ad-hoc filtering is disabled', () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.adHocFiltersStatus = 2;
+      const sql = 'SELECT ServiceName FROM otel.otel_logs UNION ALL SELECT ServiceName FROM otel.otel_traces';
+
+      expect(() => ds.query(panelRequest(sql))).toThrow('Unable to apply ad hoc filters.');
+      expect(described).toEqual([]);
+    });
+
+    it('does not describe any tables when a UNION branch has no physical table', async () => {
+      const sql = "SELECT ServiceName FROM otel.otel_logs UNION ALL SELECT 'constant'";
+
+      await lastValueFrom(cloneDeep(mockDatasource).query(panelRequest(sql)));
+
+      expect(described).toEqual([]);
+      expect(sent).toEqual([sql]);
+    });
+
     it('keeps every filter on a table it could not describe, and describes it again next time', async () => {
       const ds = cloneDeep(mockDatasource);
       const sql = 'SELECT ServiceName FROM otel.otel_unknown';
@@ -5482,6 +5529,14 @@ describe('ClickHouseDatasource', () => {
           { key: 'LogAttributes.event.name', applicable: true },
           { key: 'ServiceName', applicable: true },
         ]);
+      });
+
+      it('requires every UNION branch to support a filter before reporting it as applicable', async () => {
+        const sql = 'SELECT ServiceName FROM otel.otel_logs UNION DISTINCT SELECT ServiceName FROM otel.otel_traces';
+        const result = await cloneDeep(mockDatasource).getDrilldownsApplicability({ filters, queries: [query(sql)] });
+
+        expect(described.sort()).toEqual(['DESC TABLE "otel"."otel_logs"', 'DESC TABLE "otel"."otel_traces"']);
+        expect(result.map((filter) => filter.applicable)).toEqual([false, false, true]);
       });
 
       it('keeps the origin of each filter, and skips hidden queries', async () => {
