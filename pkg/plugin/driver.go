@@ -125,9 +125,26 @@ func proxyDialContext(base proxy.ContextDialer, tlsConfig *tls.Config, protocol 
 		tlsConn := tls.Client(conn, cfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			_ = conn.Close()
-			return nil, fmt.Errorf("TLS handshake through the secure SOCKS proxy failed: %w", err)
+			return nil, fmt.Errorf("TLS handshake failed: %w", err)
 		}
 		return tlsConn, nil
+	}
+}
+
+// nativeDialContext dials the native protocol without a proxy and marks every dial error as downstream.
+// As in tls.DialWithDialer, one timeout covers the TCP dial and the TLS handshake.
+func nativeDialContext(timeout time.Duration, tlsConfig *tls.Config) func(context.Context, string) (net.Conn, error) {
+	dial := proxyDialContext(&net.Dialer{Timeout: timeout}, tlsConfig, clickhouse.Native)
+
+	return func(ctx context.Context, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeoutCause(ctx, timeout, fmt.Errorf("dial %s: exceeded %s", addr, timeout))
+		defer cancel()
+
+		conn, err := dial(ctx, addr)
+		if err != nil {
+			return nil, backend.DownstreamError(err)
+		}
+		return conn, nil
 	}
 }
 
@@ -323,8 +340,11 @@ func buildClickHouseOptions(ctx context.Context, settings Settings, message json
 	if err != nil {
 		return nil, err
 	}
-	if dialCtx != nil {
+	switch {
+	case dialCtx != nil:
 		opts.DialContext = dialCtx
+	case protocol == clickhouse.Native:
+		opts.DialContext = nativeDialContext(opts.DialTimeout, tlsConfig)
 	}
 
 	return opts, nil
@@ -410,6 +430,12 @@ func (h *Clickhouse) Macros() sqlds.Macros {
 
 // MutateQueryError marks ClickHouse errors and HTTP responses that are not in the Native format as downstream errors
 func (h *Clickhouse) MutateQueryError(err error) backend.ErrorWithSource {
+	// ErrorWithSource.Is matches on the source alone, so this finds a downstream
+	// source anywhere in the chain.
+	if errors.Is(err, backend.DownstreamError(nil)) {
+		return backend.NewErrorWithSource(err, backend.ErrorSourceDownstream)
+	}
+
 	var formatErr *responseFormatError
 	if errors.As(err, &formatErr) {
 		return backend.NewErrorWithSource(fmt.Errorf("%w: %w", sqlds.ErrorQuery, formatErr), backend.ErrorSourceDownstream)
