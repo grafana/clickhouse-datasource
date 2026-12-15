@@ -181,6 +181,11 @@ function isIdentifier(token: Token): boolean {
   return token.type === TokenType.QuotedIdentifier || (token.type === TokenType.BareWord && !token.isKeyword());
 }
 
+// After AS, ClickHouse takes any word as the alias, keywords such as `first` or `index` included.
+function isAliasName(token: Token): boolean {
+  return token.type === TokenType.QuotedIdentifier || token.type === TokenType.BareWord;
+}
+
 interface DepthToken {
   token: Token;
   depth: number;
@@ -212,7 +217,7 @@ function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[]
     if (asIndex !== -1) {
       const left = group.slice(0, asIndex);
       const right = group.slice(asIndex + 1);
-      if (right.length !== 1 || !isIdentifier(right[0].token)) {
+      if (right.length !== 1 || !isAliasName(right[0].token)) {
         return {};
       }
       const outputName = unquoteIdentifier(right[0].token.text);

@@ -94,6 +94,14 @@ describe('mintJSONAdhocKey / parseJSONAdhocKey round-trip', () => {
     });
   });
 
+  it('keeps the dots of a column name after the table prefix', () => {
+    expect(parseJSONAdhocKey('events.k8s.attrs.`app`')).toEqual({
+      table: 'events',
+      column: 'k8s.attrs',
+      path: 'app',
+    });
+  });
+
   it('round-trips a segment containing a backtick', () => {
     const key = mintJSONAdhocKey('attrs', 'a`b');
     expect(parseJSONAdhocKey(key)).toEqual({ column: 'attrs', path: 'a`b' });
