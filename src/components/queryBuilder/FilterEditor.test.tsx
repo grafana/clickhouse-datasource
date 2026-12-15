@@ -745,6 +745,21 @@ describe('FilterEditor', () => {
       expect(result.container.firstChild).not.toBeNull();
       expect(result.getByTestId('query-builder-filters-single-string-value-container')).toBeInTheDocument();
     });
+    // A JSON column's type lists its typed paths, which can name a number type, as `status UInt16` does.
+    it('should render the string input for a path of a JSON column whose type names a number type', async () => {
+      const filter: StringFilter = {
+        filterType: 'custom',
+        key: 'attributes',
+        mapKey: 'http.endpoint',
+        operator: FilterOperator.Equals,
+        type: 'JSON(`http.status` UInt16, `http.endpoint` String)',
+        condition: 'AND',
+        value: '',
+      };
+      const result = render(<FilterValueEditor allColumns={[]} filter={filter} onFilterChange={jest.fn()} />);
+      expect(result.getByTestId('query-builder-filters-single-string-value-container')).toBeInTheDocument();
+      expect(result.queryByTestId('query-builder-filters-number-value-container')).toBeNull();
+    });
     it('should render input filter for multi value string', async () => {
       const filter: MultiFilter = {
         filterType: 'custom',
