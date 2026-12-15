@@ -43,6 +43,9 @@ MAX_FILES = 300  # the compare API lists at most 300 files
 DIRECT_SECTIONS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
 MANIFESTS = {"go.mod": "gomod", "package.json": "npm"}
 SAFE = re.compile(r"[^A-Za-z0-9@/._+~^<>=|*:(),;' -]")
+# The reason may also hold the backticks lit() adds; PR-derived text never
+# carries its own, so it always renders literally (no @mentions or links).
+SAFE_REASON = re.compile(r"[^A-Za-z0-9@/._+~^<>=|*:(),;'` -]")
 
 
 class Refer(Exception):
@@ -53,9 +56,14 @@ class Retry(Exception):
     """A transient failure: decide again on the next sweep."""
 
 
-def clean(s, limit=80):
-    s = SAFE.sub("", str(s))
+def clean(s, limit=80, safe=SAFE):
+    s = safe.sub("", str(s))
     return s if len(s) <= limit else s[: limit - 3] + "..."
+
+
+def lit(s, limit=80):
+    """PR-derived text for the referral comment, as an inline code span."""
+    return "`" + clean(s, limit) + "`"
 
 
 # ---------------------------------------------------------------- GitHub I/O
@@ -83,9 +91,9 @@ def fetch_file(gh, repo, path, ref):
     )
     code, out, err = gh(["api", "-H", "Accept: application/vnd.github.raw", api])
     if code == 0:
-        return as_text(out, clean(path))
+        return as_text(out, lit(path))
     if "(HTTP 404)" in err:
-        raise Refer("{} is missing at {}".format(clean(path), ref[:12]))
+        raise Refer("{} is missing at {}".format(lit(path), ref[:12]))
     raise Retry("could not read {} at {}: {}".format(clean(path), ref[:12], clean(err.strip(), 120)))
 
 
@@ -124,7 +132,7 @@ def manifest_pairs(gh, repo, base, head):
         if not old_kind and not new_kind:
             continue
         if old_kind and new_kind and old_kind != new_kind:
-            raise Refer("{} was renamed to {}".format(clean(old_path), clean(new_path)))
+            raise Refer("{} was renamed to {}".format(lit(old_path), lit(new_path)))
         old = fetch_file(gh, repo, old_path, mb) if old_kind else None
         new = fetch_file(gh, repo, new_path, head) if new_kind else None
         yield old_kind or new_kind, new_path if new_kind else old_path, old, new
@@ -155,7 +163,7 @@ def parse_gomod(text, path):
                 continue
             if m.group(2):
                 if m.group(3):
-                    raise Refer("{} line {} is not a block this check can read".format(clean(path), n))
+                    raise Refer("{} line {} is not a block this check can read".format(lit(path), n))
                 block = m.group(1)
                 continue
             if m.group(1) != "require":
@@ -169,12 +177,14 @@ def parse_gomod(text, path):
             except ValueError:
                 mod = ""
         if not m or not mod or mod[0] in "\"`" or not GO_VER.match(m.group(2)):
-            raise Refer("{} line {} is not a require this check can read".format(clean(path), n))
-        # Go's own rule: the comment is exactly "indirect", or starts "indirect;".
-        note = comment.strip()
-        reqs[mod] = (m.group(2), note == "indirect" or note.startswith("indirect;"))
+            raise Refer("{} line {} is not a require this check can read".format(lit(path), n))
+        # Go's own rule (modfile isIndirect): the comment's only word is
+        # "indirect", or its first word is "indirect;" and more words follow.
+        words = comment.split()
+        indirect = words == ["indirect"] or (len(words) > 1 and words[0] == "indirect;")
+        reqs[mod] = (m.group(2), indirect)
     if block is not None:
-        raise Refer("{} has an unterminated block".format(clean(path)))
+        raise Refer("{} has an unterminated block".format(lit(path)))
     return reqs
 
 
@@ -184,7 +194,7 @@ def go_major(version):
 
 def go_family(mod):
     """(family, major from the path or None)."""
-    m = re.match(r"^(gopkg\.in/.+)\.v(\d+)$", mod)
+    m = re.match(r"^(gopkg\.in/.+)\.v(\d+)(?:-unstable)?$", mod)
     if m:
         return m.group(1), int(m.group(2))
     m = re.match(r"^(.+)/v(\d+)$", mod)
@@ -225,7 +235,8 @@ def go_majors(old_text, new_text, path):
 
 # --------------------------------------------------------------------- npm
 
-VER = r"v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
+IDS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+VER = r"v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-" + IDS + r")?(\+" + IDS + r")?"
 VER_RE = re.compile("^" + VER + "$")
 OPS = r"(\^|~|>=|<=|>|<|=)"
 ZERO, TOP = (0, 0, 0), (INF, 0, 0)
@@ -241,6 +252,10 @@ def parse_ver(s):
     if not m:
         raise Unsupported(s)
     parts = [None if g is None or g in "xX*" else int(g) for g in m.group(1, 2, 3)]
+    if (m.group(4) or m.group(5)) and None in parts:
+        # A suffix only follows a full major.minor.patch: "2-beta" is an npm
+        # dist-tag, which can point at any major.
+        raise Unsupported(s)
     for i in (1, 2):  # after a wildcard, every later part is one too
         if parts[i - 1] is None:
             parts[i] = None
@@ -317,7 +332,12 @@ def admitted_intervals(spec):
         else:
             # Join "op ver" written with a space ("> 1.2") before splitting.
             lo, hi = ZERO, TOP
-            for t in re.sub(OPS + r"\s+", r"\1", alt).split():
+            toks = re.sub(OPS + r"\s+", r"\1", alt).split()
+            if len(toks) > 1 and any("-" in t or "+" in t for t in toks):
+                # npm only lets a prerelease match a set whose comparators
+                # name that same major.minor.patch; not modelled here.
+                raise Unsupported(spec)
+            for t in toks:
                 a, b = comparator(t)
                 lo, hi = max(lo, a), min(hi, b)
         if lo < hi:
@@ -364,14 +384,14 @@ def describe(spec):
 def npm_entries(doc, path):
     """{name: [(section, identity, spec)]} for direct sections, plus the extras."""
     if not isinstance(doc, dict):
-        raise Refer("{} is not a JSON object".format(clean(path)))
+        raise Refer("{} is not a JSON object".format(lit(path)))
     direct, extra = {}, {}
     for sec in DIRECT_SECTIONS:
         if sec not in doc:
             continue
         val = doc[sec]
         if not isinstance(val, dict) or not all(isinstance(v, str) for v in val.values()):
-            raise Refer("{} has a {} that is not a map of strings".format(clean(path), sec))
+            raise Refer("{} has a {} that is not a map of strings".format(lit(path), sec))
         for name, spec in val.items():
             ident, vspec = npm_identity(name, spec)
             direct.setdefault(name, []).append((sec, ident, vspec, spec))
@@ -384,18 +404,18 @@ def npm_entries(doc, path):
             for k, v in obj.items():
                 walk(k if not prefix else prefix + ">" + k, v, sec)
         else:
-            raise Refer("{} has a {} entry that is not a string or map".format(clean(path), sec))
+            raise Refer("{} has a {} entry that is not a string or map".format(lit(path), sec))
 
     for sec in ("overrides", "resolutions"):
         if sec in doc:
             val = doc[sec]
             if not isinstance(val, dict):
-                raise Refer("{} has a {} that is not a map".format(clean(path), sec))
+                raise Refer("{} has a {} that is not a map".format(lit(path), sec))
             walk("", val, sec)
     if "packageManager" in doc:
         pm = doc["packageManager"]
         if not isinstance(pm, str) or "@" not in pm.lstrip("@"):
-            raise Refer("{} has a packageManager this check can't read".format(clean(path)))
+            raise Refer("{} has a packageManager this check can't read".format(lit(path)))
         at = pm.rfind("@")
         extra["packageManager"] = (pm[:at], pm[at + 1:].split("+", 1)[0], pm)
     return direct, extra
@@ -405,8 +425,8 @@ def majors_of(spec, what, path):
     try:
         return admitted_majors(spec)
     except Unsupported:
-        raise Refer("{} in {} has a version spec this check can't read ({})".format(
-            clean(what), clean(path), describe(spec)))
+        raise Refer("{} in {} has a version spec this check can't read: {}".format(
+            lit(what), lit(path), lit(spec, 40)))
 
 
 def npm_majors(old_text, new_text, path):
@@ -416,7 +436,7 @@ def npm_majors(old_text, new_text, path):
         try:
             doc = json.loads(t)
         except ValueError:
-            raise Refer("{} is not valid JSON".format(clean(path)))
+            raise Refer("{} is not valid JSON".format(lit(path)))
         return npm_entries(doc, path)
 
     (od, oe), (nd, ne) = load(old_text), load(new_text)
@@ -430,7 +450,7 @@ def npm_majors(old_text, new_text, path):
 
     for name in sorted(set(od) & set(nd)):
         if {i for _, i, _, _ in od[name]} != {i for _, i, _, _ in nd[name]}:
-            raise Refer("{} in {} now points at a different package".format(clean(name), clean(path)))
+            raise Refer("{} in {} now points at a different package".format(lit(name), lit(path)))
         old_d, new_d = list(od[name]), list(nd[name])
         # Declarations that didn't change pair with themselves.
         for d in list(old_d):
@@ -444,22 +464,30 @@ def npm_majors(old_text, new_text, path):
         for sec in sorted(set(old_by) & set(new_by)):
             o, n = old_by[sec], new_by[sec]
             if o[1] != n[1]:
-                raise Refer("{} in {} now points at a different package".format(clean(name), clean(path)))
+                raise Refer("{} in {} now points at a different package".format(lit(name), lit(path)))
             if union([o]) != union([n]):
-                found.append((name, show([o]), show([n])))
+                found.append((name, describe(o[3]), describe(n[3])))
         # What is left moved between sections, or was added or dropped.
         rest_old = [d for s, d in old_by.items() if s not in new_by]
         rest_new = [d for s, d in new_by.items() if s not in old_by]
         if not (rest_old or rest_new):
             continue
-        if union(od[name]) != union(nd[name]) or (rest_old and rest_new and union(rest_old) != union(rest_new)):
-            found.append((name, show(rest_old or od[name]), show(rest_new or nd[name])))
+        # Compare per target package (an npm: alias names its own).
+        for ident in sorted({d[1] for d in od[name]}):
+            o_all = [d for d in od[name] if d[1] == ident]
+            n_all = [d for d in nd[name] if d[1] == ident]
+            o_rest = [d for d in rest_old if d[1] == ident]
+            n_rest = [d for d in rest_new if d[1] == ident]
+            if not (o_rest or n_rest):
+                continue
+            if union(o_all) != union(n_all) or (o_rest and n_rest and union(o_rest) != union(n_rest)):
+                found.append((name, show(o_rest or o_all), show(n_rest or n_all)))
     for key in sorted(set(oe) & set(ne)):
         (oi, ov, oraw), (ni, nv, nraw) = oe[key], ne[key]
         if oraw == nraw:
             continue
         if oi != ni:
-            raise Refer("{} in {} now points at a different package".format(clean(key), clean(path)))
+            raise Refer("{} in {} now points at a different package".format(lit(key), lit(path)))
         if majors_of(ov, key, path) != majors_of(nv, key, path):
             found.append((key, describe(oraw), describe(nraw)))
     return found
@@ -473,7 +501,7 @@ def check(gh, repo, base, head):
     for kind, path, old, new in manifest_pairs(gh, repo, base, head):
         fn = go_majors if kind == "gomod" else npm_majors
         for name, a, b in fn(old, new, path):
-            majors.append("{} {} -> {}".format(clean(name), clean(a, 60), clean(b, 60)))
+            majors.append(lit("{} {} -> {}".format(clean(name), clean(a, 60), clean(b, 60)), 200))
     if majors:
         shown = "; ".join(majors[:3]) + ("; and {} more".format(len(majors) - 3) if len(majors) > 3 else "")
         raise Refer("a direct dependency moves to a new major version, which always needs a human: " + shown)
@@ -481,7 +509,7 @@ def check(gh, repo, base, head):
 
 
 def result(status, reason):
-    reason = clean(reason, 400)
+    reason = clean(reason, 400, SAFE_REASON)
     return {"status": status, "reason": reason}
 
 

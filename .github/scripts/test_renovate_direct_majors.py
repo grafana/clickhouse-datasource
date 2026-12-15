@@ -91,6 +91,11 @@ class GoTest(unittest.TestCase):
         self.assertEqual(self.majors(gomod([("gopkg.in/yaml.v2", "v2.4.0")]), gomod([("gopkg.in/yaml.v3", "v3.0.1")])),
                          ["gopkg.in/yaml"])
 
+    def test_gopkg_in_unstable(self):
+        old = gomod([("gopkg.in/foo.v2-unstable", "v2.0.0")])
+        new = gomod([("gopkg.in/foo.v3-unstable", "v3.0.0")])
+        self.assertEqual(self.majors(old, new), ["gopkg.in/foo"])
+
     def test_replace_and_exclude_ignored(self):
         extra = "replace (\n\tx.io/a v1.0.0 => x.io/a v9.0.0\n)\nexclude x.io/a v8.0.0\nreplace x.io/z => ../z\n"
         old = gomod([("x.io/a", "v1.0.0")], extra=extra)
@@ -116,6 +121,10 @@ class GoTest(unittest.TestCase):
         self.assertEqual(self.majors(old, new), ["x.io/a"])
         new = "module m\nrequire x.io/a v1.0.0 // indirect; keep\n"
         self.assertEqual(self.majors(old, new), [])
+        for direct in ("indirect;", "indirect;keep", "indirectly"):
+            with self.subTest(comment=direct):
+                new = "module m\nrequire x.io/a v1.0.0 // {}\n".format(direct)
+                self.assertEqual(self.majors(old, new), ["x.io/a"])
 
     def test_quoted_path_matches(self):
         old = "module m\nrequire x.io/a v1.0.0\n"
@@ -170,7 +179,8 @@ class RangeTest(unittest.TestCase):
 
     def test_unsupported(self):
         for spec in ("latest", "file:../x", "workspace:*", "git+https://x/y.git", "github:a/b", "link:../x",
-                     "https://x/y.tgz", "<2.0.0-beta.2", ">=1.0.0-rc.1", "^1 ||", "a.b.c"):
+                     "https://x/y.tgz", "<2.0.0-beta.2", ">=1.0.0-rc.1", "^1 ||", "a.b.c", "2-beta", "1.2-rc.1",
+                     "^1 || 2.0.0-beta >=2.0.0", "1.0.0-"):
             with self.subTest(spec=spec):
                 with self.assertRaises(m.Unsupported):
                     self.s(spec)
@@ -228,6 +238,19 @@ class NpmTest(unittest.TestCase):
         new = pj(devDependencies={"a": "npm:y@^1"}, peerDependencies={"a": "npm:x@^1"})
         with self.assertRaises(m.Refer):
             self.majors(old, new)
+
+    def test_alias_targets_moved_and_bumped(self):
+        old = pj(devDependencies={"a": "npm:x@^1"}, peerDependencies={"a": "npm:y@^2"})
+        new = pj(dependencies={"a": "npm:x@^2"}, optionalDependencies={"a": "npm:y@^1"})
+        self.assertEqual(self.majors(old, new), ["a", "a"])  # one per target
+
+    def test_prerelease_in_comparator_set_refers(self):
+        with self.assertRaises(m.Refer):
+            self.majors(pj(dependencies={"a": "^1 || 2.0.0-beta >=2.0.0"}), pj(dependencies={"a": "^1 || 2.0.0 >=2.0.0"}))
+
+    def test_dist_tag_refers(self):
+        with self.assertRaises(m.Refer):
+            self.majors(pj(dependencies={"a": "2.0.0"}), pj(dependencies={"a": "2-beta"}))
 
     def test_section_move_same_major_passes(self):
         self.assertEqual(self.majors(pj(devDependencies={"a": "^1.2"}), pj(dependencies={"a": "^1.2"})), [])
@@ -333,7 +356,7 @@ class FetchTest(unittest.TestCase):
                     {("go.mod", MB): gomod([("x.io/a", "v1.0.0")]), ("go.mod", HEAD): gomod([("x.io/a", "v2.0.0")])})
         r = run_main(gh)
         self.assertEqual(r["status"], "refer")
-        self.assertIn("x.io/a v1.0.0 -> v2.0.0", r["reason"])
+        self.assertIn("`x.io/a v1.0.0 -> v2.0.0`", r["reason"])
 
     def test_nested_path_encoded(self):
         gh = FakeGh([{"filename": "pkg/sub dir/package.json", "status": "modified"}],
@@ -408,6 +431,15 @@ class FetchTest(unittest.TestCase):
         self.assertNotIn("<!--", r["reason"])
         self.assertNotIn("\n", r["reason"])
         self.assertLessEqual(len(r["reason"]), 400)
+
+    def test_scoped_name_rendered_as_code(self):
+        gh = FakeGh([{"filename": "package.json", "status": "modified"}],
+                    {("package.json", MB): pj(dependencies={"@org/team": "1.0.0", "`x": "1.0.0"}),
+                     ("package.json", HEAD): pj(dependencies={"@org/team": "2.0.0", "`x": "2.0.0"})})
+        r = run_main(gh)["reason"]
+        self.assertIn("`@org/team 1.0.0 -> 2.0.0`", r)
+        self.assertIn("`x 1.0.0 -> 2.0.0`", r)  # the name's own backtick is dropped
+        self.assertEqual(r.count("`"), 4)
 
     def test_bad_sha_rejected(self):
         with self.assertRaises(SystemExit):
