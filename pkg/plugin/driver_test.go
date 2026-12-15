@@ -2,9 +2,14 @@ package plugin
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -566,6 +571,16 @@ func TestMutateQueryError(t *testing.T) {
 		{
 			name:       "bare EOF uses default source",
 			err:        errors.New("read: EOF"),
+			wantSource: backend.DefaultErrorSource,
+		},
+		{
+			name:       "wrapped downstream error stays downstream",
+			err:        fmt.Errorf("%w: %w", sqlds.ErrorQuery, backend.DownstreamError(io.EOF)),
+			wantSource: backend.ErrorSourceDownstream,
+		},
+		{
+			name:       "io.EOF from a query uses default source",
+			err:        fmt.Errorf("%w: %w", sqlds.ErrorQuery, io.EOF),
 			wantSource: backend.DefaultErrorSource,
 		},
 		{
@@ -1213,6 +1228,127 @@ func TestQueryLocation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.timeZone, func(t *testing.T) {
 			assert.Equal(t, tc.want, queryLocation(tc.timeZone))
+		})
+	}
+}
+
+// closingListener closes each connection after the client's first write.
+// Closing with that write unread makes the kernel send a reset, not EOF.
+func closingListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = conn.Read(make([]byte, 64*1024))
+				_ = conn.Close()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func closedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return addr
+}
+
+func TestNativeDialFailureIsDownstream(t *testing.T) {
+	tests := []struct {
+		name   string
+		addr   string
+		secure bool
+		wantIs error
+	}{
+		{name: "server closes during TLS handshake", addr: closingListener(t), secure: true, wantIs: io.EOF},
+		{name: "server closes during native handshake", addr: closingListener(t), secure: false, wantIs: io.EOF},
+		{name: "connection refused", addr: closedPort(t), secure: true, wantIs: syscall.ECONNREFUSED},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, port, err := net.SplitHostPort(tt.addr)
+			require.NoError(t, err)
+			portNum, err := strconv.ParseInt(port, 10, 64)
+			require.NoError(t, err)
+			settings := Settings{
+				Host:               host,
+				Port:               portNum,
+				Protocol:           "native",
+				Secure:             tt.secure,
+				InsecureSkipVerify: true,
+				DialTimeout:        5,
+				QueryTimeout:       5,
+			}
+
+			opts, err := buildClickHouseOptions(t.Context(), settings, nil)
+			require.NoError(t, err)
+			db := clickhouse.OpenDB(opts)
+			t.Cleanup(func() { _ = db.Close() })
+
+			rows, err := db.QueryContext(t.Context(), "SELECT 1")
+			if err == nil {
+				_ = rows.Close()
+			}
+			require.Error(t, err, "QueryContext must fail to dial")
+			assert.ErrorIs(t, err, tt.wantIs)
+
+			got := (&Clickhouse{}).MutateQueryError(fmt.Errorf("%w: %w", sqlds.ErrorQuery, err))
+			assert.Equal(t, backend.ErrorSourceDownstream, got.ErrorSource())
+		})
+	}
+}
+
+func TestNativeDialContextTimeoutCoversTLSHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+
+	dial := nativeDialContext(100*time.Millisecond, &tls.Config{InsecureSkipVerify: true})
+	_, err = dial(t.Context(), ln.Addr().String())
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	var withSource backend.ErrorWithSource
+	require.ErrorAs(t, err, &withSource)
+	assert.Equal(t, backend.ErrorSourceDownstream, withSource.ErrorSource())
+}
+
+func TestBuildClickHouseOptionsDialContext(t *testing.T) {
+	tests := []struct {
+		protocol        string
+		wantDialContext bool
+	}{
+		{protocol: "native", wantDialContext: true},
+		{protocol: "http", wantDialContext: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.protocol, func(t *testing.T) {
+			settings := Settings{Host: "localhost", Port: 9440, Protocol: tt.protocol, Secure: true, DialTimeout: 5, QueryTimeout: 5}
+			opts, err := buildClickHouseOptions(t.Context(), settings, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantDialContext, opts.DialContext != nil)
 		})
 	}
 }
