@@ -441,6 +441,19 @@ class FetchTest(unittest.TestCase):
         self.assertIn("`x 1.0.0 -> 2.0.0`", r)  # the name's own backtick is dropped
         self.assertEqual(r.count("`"), 4)
 
+    def test_long_reason_keeps_spans_closed(self):
+        old = {"@scope/team-{}".format(i) + "x" * 40: "1.0.0-canary.{}".format("9" * 30) for i in range(6)}
+        new = {k: "2.0.0-canary.{}".format("9" * 30) for k in old}
+        gh = FakeGh([{"filename": "package.json", "status": "modified"}],
+                    {("package.json", MB): pj(dependencies=old), ("package.json", HEAD): pj(dependencies=new)})
+        r = run_main(gh)
+        self.assertEqual(r["status"], "refer")
+        self.assertLessEqual(len(r["reason"]), 400)
+        self.assertEqual(r["reason"].count("`") % 2, 0)
+        outside = r["reason"].split("`")[0::2]
+        self.assertFalse(any("@scope" in part for part in outside))
+        self.assertIn("more", r["reason"])
+
     def test_bad_sha_rejected(self):
         with self.assertRaises(SystemExit):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):

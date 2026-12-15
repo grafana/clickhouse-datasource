@@ -496,6 +496,10 @@ def npm_majors(old_text, new_text, path):
 # -------------------------------------------------------------------- main
 
 
+MAX_REASON = 400
+MAJORS_PREFIX = "a direct dependency moves to a new major version, which always needs a human: "
+
+
 def check(gh, repo, base, head):
     majors = []
     for kind, path, old, new in manifest_pairs(gh, repo, base, head):
@@ -503,13 +507,23 @@ def check(gh, repo, base, head):
         for name, a, b in fn(old, new, path):
             majors.append(lit("{} {} -> {}".format(clean(name), clean(a, 60), clean(b, 60)), 200))
     if majors:
-        shown = "; ".join(majors[:3]) + ("; and {} more".format(len(majors) - 3) if len(majors) > 3 else "")
-        raise Refer("a direct dependency moves to a new major version, which always needs a human: " + shown)
+        # Whole code spans only: cutting one open would let the rest of the
+        # comment render PR-derived text as Markdown.
+        shown, budget = [], MAX_REASON - len(MAJORS_PREFIX) - len("; and 999 more")
+        for entry in majors:
+            if len("; ".join(shown + [entry])) > budget:
+                break
+            shown.append(entry)
+        rest = len(majors) - len(shown)
+        raise Refer(MAJORS_PREFIX + "; ".join(shown) + ("; and {} more".format(rest) if rest else ""))
     return "no direct dependency changes major version"
 
 
 def result(status, reason):
-    reason = clean(reason, 400, SAFE_REASON)
+    reason = clean(reason, len(reason) + 1, SAFE_REASON)
+    if len(reason) > MAX_REASON or reason.count("`") % 2:
+        print("full reason: " + reason, file=sys.stderr)
+        reason = "the major-version check's reason was too long to show; see the Renovate approve workflow log"
     return {"status": status, "reason": reason}
 
 
