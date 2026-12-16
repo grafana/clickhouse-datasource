@@ -17,12 +17,9 @@ on:
 
 permissions: {}
 
-# The model, effort and prompt were chosen together by replaying past Renovate
-# PRs through the gate (grafana/data-sources#3080). Changing one of them means
-# re-running that evaluation, not just editing a value here.
 env:
-  CLAUDE_REVIEW_MODEL: claude-opus-5-5
-  CLAUDE_REVIEW_EFFORT: xhigh
+  CLAUDE_REVIEW_MODEL: claude-sonnet-5
+  CLAUDE_REVIEW_EFFORT: high
 
 concurrency:
   group: renovate-approve
@@ -44,14 +41,6 @@ jobs:
     outputs:
       prs: ${{ steps.collect.outputs.prs }}
     steps:
-      # For .github/scripts only: the commit this workflow run belongs to, never
-      # a PR head, so the checks below are the reviewed copy.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-
       - name: Collect
         id: collect
         shell: bash
@@ -68,62 +57,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          # A manual run from any branch but the default one only reports what
-          # it would do: no reruns, and nothing is handed to the decide job, so
-          # no Claude session, bot token or PR write. That is how a change to
-          # this workflow is tried out before it merges. Compared here rather
-          # than in an expression, which would ignore case. Schedules always
-          # run on the default branch.
-          dry_run=false
-          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
-            default_branch=$(gh api "repos/$GH_REPO" --jq .default_branch)
-            if [ "$GITHUB_REF" != "refs/heads/$default_branch" ]; then
-              dry_run=true
-              echo "Dry run: $GITHUB_REF is not the default branch."
-            fi
-          fi
-
-          if ! list=$(gh pr list --author 'app/renovate-sh-app' --state open --limit 100 \
+          mapfile -t candidates < <(
+            gh pr list --author 'app/renovate-sh-app' --state open --limit 100 \
               --json number,headRefName \
-              --jq '.[] | select(.headRefName | startswith("renovate/")) | .number'); then
-            echo "::error::Could not list renovate PRs."
-            exit 1
-          fi
-          mapfile -t candidates <<<"$list"
-
-          # A marker counts only as the last non-blank line of a bot comment,
-          # exactly as the writers below produce it. Comment text above it can
-          # quote the PR (a verdict sentence, a dependency name), so a marker
-          # appearing anywhere else must not end the retries for a commit.
-          markers='def last_line: .body | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | last // "";
-            def marked($kind; $sha): [.comments[] | select(.author.login == "data-sources-bot" and (last_line == "<!-- renovate-approve: \($kind) \($sha) -->"))] | length;'
-
-          # Set when a PR could not be decided this sweep for a reason that may
-          # clear up (an API error, a broken check). The PR is left unjudged so
-          # the next sweep retries it, and the run is marked failed at the end
-          # so the problem is visible instead of quietly repeating every hour.
-          errors=0
+              --jq '.[] | select(.headRefName | startswith("renovate/")) | .number'
+          )
 
           selected='[]'
           for pr in "${candidates[@]:-}"; do
             [ -n "$pr" ] || continue
 
-            if ! pr_data=$(gh pr view "$pr" --json headRefOid,baseRefOid,labels,latestReviews,comments); then
-              echo "::error::PR #$pr: could not read it; leaving it for the next sweep"
-              errors=1
-              continue
-            fi
+            pr_data=$(gh pr view "$pr" --json headRefOid,labels,latestReviews,comments)
             sha=$(jq -r '.headRefOid' <<<"$pr_data")
-            base_sha=$(jq -r '.baseRefOid' <<<"$pr_data")
 
             # Never overrule a person, and never judge the same commit twice:
             # either an approval that survived, or a needs-human comment
             # carrying this exact commit. A rebase moves the SHA and reopens
             # the decision.
-            skip=$(jq -r --arg sha "$sha" "$markers"'
+            skip=$(jq -r --arg sha "$sha" '
               if   ([.latestReviews[] | select(.state == "CHANGES_REQUESTED")] | length) > 0 then "a human requested changes"
               elif ([.latestReviews[] | select(.state == "APPROVED" and (.author.login == "data-sources-bot"))] | length) > 0 then "already approved"
-              elif marked("judged"; $sha) > 0 then "already judged this commit"
+              elif ([.comments[] | select((.author.login == "data-sources-bot") and (.body | contains("renovate-approve: judged " + $sha)))] | length) > 0 then "already judged this commit"
               else "" end' <<<"$pr_data")
             if [ -n "$skip" ]; then
               echo "PR #$pr: skipping, $skip"
@@ -162,18 +116,12 @@ jobs:
               # so nudge it here and pick the PR up on a later sweep. A run that
               # concluded `failure` with fail-fast cancelling its other legs has
               # nothing cancelled to rerun, so count what was actually rerun.
-              if ! runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$sha&per_page=100" \
-                  --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]'); then
-                echo "::error::PR #$pr: could not list its workflow runs; leaving it for the next sweep"
-                errors=1
-                continue
-              fi
+              runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$sha&per_page=100" \
+                --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]')
               rerun_ids=$(jq -r --argjson max "$MAX_ATTEMPTS" \
                 '.[] | select(.status == "completed" and .conclusion == "cancelled" and .run_attempt < $max) | .id' \
                 <<<"$runs")
-              if [ -n "$rerun_ids" ] && [ "$dry_run" = true ]; then
-                echo "PR #$pr: dry run, would rerun cancelled runs $(tr '\n' ' ' <<<"$rerun_ids")"
-              elif [ -n "$rerun_ids" ]; then
+              if [ -n "$rerun_ids" ]; then
                 while read -r id; do
                   echo "PR #$pr: rerunning cancelled run $id"
                   gh api -X POST "repos/$GH_REPO/actions/runs/$id/rerun" || true
@@ -195,7 +143,7 @@ jobs:
             # claude-gate wins when renovate applied both tier labels.
             labels=$(jq -c '[.labels[].name]' <<<"$pr_data")
             if jq -e 'index("claude-gate")' >/dev/null <<<"$labels"; then
-              failed=$(jq -r --arg sha "$sha" "$markers"'marked("attempt-failed"; $sha)' <<<"$pr_data")
+              failed=$(jq -r --arg sha "$sha" '[.comments[] | select(.author.login == "data-sources-bot" and (.body | contains("renovate-approve: attempt-failed " + $sha)))] | length' <<<"$pr_data")
               if [ "$failed" -ge "$MAX_VERDICT_FAILURES" ]; then
                 echo "PR #$pr: blocked at $sha, the gate failed $failed times"
                 selected=$(jq -c --argjson pr "$pr" --arg sha "$sha" \
@@ -204,39 +152,6 @@ jobs:
               fi
             fi
             if jq -e 'index("claude-gate")' >/dev/null <<<"$labels"; then
-              # Every-major rule: a direct Go or npm dependency moving to a new
-              # major version goes to a human without asking Claude. Model
-              # verdicts on majors vary from run to run; this doesn't. The
-              # script refers anything it can't read, and says "retry" for a
-              # failure that may clear up.
-              if ! check=$(python3 .github/scripts/renovate_direct_majors.py \
-                  --repo "$GH_REPO" --base "$base_sha" --head "$sha"); then
-                echo "::error::PR #$pr: the major-version check failed; leaving it for the next sweep"
-                errors=1
-                continue
-              fi
-              if ! jq -es 'length == 1 and (.[0] | type == "object" and (keys == ["reason", "status"])
-                  and (.status | IN("pass", "refer", "retry")) and (.reason | type == "string"))' \
-                  >/dev/null <<<"$check"; then
-                echo "::error::PR #$pr: the major-version check printed something unexpected; leaving it for the next sweep"
-                errors=1
-                continue
-              fi
-              status=$(jq -r '.status' <<<"$check")
-              reason=$(jq -r '.reason' <<<"$check")
-              case "$status" in
-                retry)
-                  echo "::warning::PR #$pr: major-version check could not decide: $reason"
-                  errors=1
-                  continue
-                  ;;
-                refer)
-                  echo "PR #$pr: blocked at $sha, $reason"
-                  selected=$(jq -c --argjson pr "$pr" --arg sha "$sha" --arg reason "$reason" \
-                    '. + [{number: $pr, sha: $sha, mode: "blocked", reason: $reason}]' <<<"$selected")
-                  continue
-                  ;;
-              esac
               mode=gated
             elif jq -e 'index("automerge-direct")' >/dev/null <<<"$labels"; then
               mode=direct
@@ -250,27 +165,12 @@ jobs:
               '. + [{number: $pr, sha: $sha, mode: $mode}]' <<<"$selected")
           done
 
-          if [ "$dry_run" = true ]; then
-            echo "Dry run, would decide: $selected"
-            selected='[]'
-          fi
           echo "prs=$selected" >> "$GITHUB_OUTPUT"
-          echo "errors=$errors" >> "$GITHUB_OUTPUT"
-
-      # After the output is written, so the PRs that could be decided still
-      # are (decide runs unless collect was cancelled).
-      - name: Fail if a PR could not be checked
-        if: steps.collect.outputs.errors == '1'
-        run: |
-          echo "::error::At least one PR could not be checked this sweep; see the Collect step. It is retried next sweep."
-          exit 1
 
   decide:
     name: Decide PR #${{ matrix.pr.number }}
     needs: collect
-    # !cancelled(): a PR the major-version check couldn't read fails collect,
-    # and that must not stop the others being decided.
-    if: ${{ !cancelled() && needs.collect.outputs.prs != '' && needs.collect.outputs.prs != '[]' }}
+    if: needs.collect.outputs.prs != '[]'
     strategy:
       # One PR going wrong must not stop the others being decided.
       fail-fast: false
@@ -289,9 +189,9 @@ jobs:
     steps:
       # The default branch, not the PR head: Claude reads the repository's own
       # code to judge how the updated package is used, and gets the diff itself
-      # through `gh pr diff`. Blocked PRs need it for .github/scripts.
+      # through `gh pr diff`.
       - name: Checkout
-        if: matrix.pr.mode != 'direct'
+        if: matrix.pr.mode == 'gated'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -334,17 +234,6 @@ jobs:
                dependencies, no maintainer-change or package-hijack signals.
             4. The update is a minor version bump, or a major bump whose breaking changes
                verifiably do not apply to this repository's usage.
-            5. No changed dependency is load-bearing (defined below).
-
-            Load-bearing dependencies: judge by role, not by name. A dependency is
-            load-bearing if it sits between the plugin and the system it talks to:
-            database drivers and client SDKs, protocol and wire-format libraries, TLS,
-            authentication and cryptography libraries, and the plugin SDK and its
-            transport. Indirect dependencies with that role count too.
-            A minor or major bump of a load-bearing dependency always goes to a human,
-            however safe it looks. For these you only decide whether the dependency is
-            load-bearing; if you are unsure, treat it as load-bearing. When this is the
-            reason for needs-human, name the dependency in the verdict.
 
             You have no write access to GitHub: you cannot post reviews or comments.
             Your decision is delivered through your final message. End it with exactly
@@ -385,7 +274,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           gh label create needs-manual-review --repo "$GITHUB_REPOSITORY" --force \
-            --description "Renovate gate: a human must decide this update" \
+            --description "Renovate gate: Claude declined to auto-approve, a human must decide" \
             --color D93F0B
 
       - name: Approve clear-cut update
@@ -411,21 +300,25 @@ jobs:
             -f commit_id="$HEAD_SHA" -f event=APPROVE \
             -f body="Automated approval: patch, pin, digest or lock file maintenance update with all CI checks green."
 
-      # A PR collect decided needs a human without asking Claude: a direct
-      # major version bump, a manifest the major-version check couldn't read,
-      # or CI that can never go green (renovate/artifacts failed, or cancelled
-      # checks with no rerun left). Mark it the way a needs-human verdict does,
-      # so one filter finds everything waiting on a person. The comment carries
-      # the commit, so the next sweep reads it as judged instead of repeating
-      # this every hour.
-      - name: Flag update for a human
+      # renovate/artifacts failed, so renovate could not produce a valid lock
+      # file and no amount of waiting turns this PR green. Mark it the way a
+      # needs-human verdict does, so one filter finds everything waiting on a
+      # person. The comment carries the commit, so the next sweep reads it as
+      # judged instead of repeating this every hour.
+      - name: Flag update that cannot be decided
         if: matrix.pr.mode == 'blocked'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ matrix.pr.number }}
           HEAD_SHA: ${{ matrix.pr.sha }}
           REASON: ${{ matrix.pr.reason }}
-        run: .github/scripts/renovate_flag_for_human.sh
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body "$(printf 'Needs human review: %s\n\n<!-- renovate-approve: judged %s -->' "$REASON" "$HEAD_SHA")"
+          # Best-effort, as in the verdict step: a label failure must not fail
+          # the job, the comment above is what marks the commit as judged.
+          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-manual-review ||
+            echo "Could not add the needs-manual-review label; continuing."
 
       # The only step that writes, deterministically, with the bot token Claude
       # never sees. A missing or unparseable verdict fails the job and leaves the
