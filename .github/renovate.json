@@ -4,6 +4,7 @@
     "github>grafana/grafana-renovate-config//presets/data-sources/base",
     "github>grafana/grafana-renovate-config//presets/data-sources/renovate-gate"
   ],
+  "prConcurrentLimit": 10,
   "packageRules": [
     {
       "description": "Drop the base preset's blanket per-manager groups so each update gets its own PR and tier label. A group mixes update types, so claude-gate would win over patches and one major would block the rest",
@@ -18,10 +19,10 @@
       "allowedVersions": "<13.2.0"
     },
     {
-      "description": "@grafana/eslint-config 10+ needs eslint-plugin-react-hooks >=7.1.0, which we have not adopted yet",
-      "matchDatasources": ["npm"],
-      "matchPackageNames": ["@grafana/eslint-config"],
-      "allowedVersions": "<10.0.0"
+      "description": "Every-major rule: an npm or Go major goes to a human, never the Claude gate. Replacements are included because Renovate can label a same-package major as a replacement. The renovate-approve workflow skips any PR labelled major-needs-human, so only a human approval lets Renovate merge it",
+      "matchManagers": ["npm", "gomod"],
+      "matchUpdateTypes": ["major", "replacement"],
+      "addLabels": ["major-needs-human", "needs-manual-review"]
     },
     {
       "description": "Use chore(deps) for all updates so release-please keeps dependency bumps out of the changelog",

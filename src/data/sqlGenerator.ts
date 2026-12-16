@@ -16,13 +16,16 @@ import {
 } from 'types/queryBuilder';
 import otel from 'otel';
 import { buildJSONPathAccess } from './jsonPath';
+import { generateMetricsQuery } from './metrics';
 
 /**
  * Generates a SQL string for the given QueryBuilderOptions
  */
 export const generateSql = (options: QueryBuilderOptions): string => {
   const hasTraceIdFilter = options.meta?.isTraceIdMode && options.meta?.traceId;
-  if (options.queryType === QueryType.Traces && hasTraceIdFilter) {
+  if (options.queryType === QueryType.TimeSeries && options.metric) {
+    return generateMetricsQuery(options);
+  } else if (options.queryType === QueryType.Traces && hasTraceIdFilter) {
     return generateTraceIdQuery(options);
   } else if (options.queryType === QueryType.Traces) {
     return generateTraceSearchQuery(options);
@@ -487,10 +490,10 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
 
   const aggregateSelectParts: string[] = [];
   options.aggregates?.forEach((agg) => {
-    const alias = agg.alias ? ` as ${agg.alias.replace(/ /g, '_')}` : '';
+    const alias = getAggregateAlias(agg.alias);
     const name = `${agg.aggregateType}(${agg.column})`;
-    aggregateSelectParts.push(`${name}${alias}`);
-    selectNames.add(alias ? alias.substring(4) : name);
+    aggregateSelectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
+    selectNames.add(alias || name);
   });
 
   options.groupBy?.forEach((g) => {
@@ -570,9 +573,9 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
   options.groupBy?.forEach((g) => selectParts.push(g));
 
   options.aggregates?.forEach((agg) => {
-    const alias = agg.alias ? ` as ${agg.alias.replace(/ /g, '_')}` : '';
+    const alias = getAggregateAlias(agg.alias);
     const name = `${agg.aggregateType}(${agg.column})`;
-    selectParts.push(`${name}${alias}`);
+    selectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
   });
 
   const selectPartsSql = selectParts.join(', ');
@@ -628,10 +631,10 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
 
   if (isAggregateMode) {
     options.aggregates?.forEach((agg) => {
-      const alias = agg.alias ? ` as ${agg.alias.replace(/ /g, '_')}` : '';
+      const alias = getAggregateAlias(agg.alias);
       const name = `${agg.aggregateType}(${agg.column})`;
-      selectParts.push(`${name}${alias}`);
-      selectNames.add(alias ? alias.substring(4) : name);
+      selectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
+      selectNames.add(alias || name);
     });
 
     options.groupBy?.forEach((g) => {
@@ -726,6 +729,12 @@ export const getTableIdentifier = (database: string, table: string): string => {
   return `${escapeIdentifier(database)}${sep}${escapeIdentifier(table)}`;
 };
 
+/**
+ * Escapes a string for a single-quoted ClickHouse string literal: backslash and single quote are
+ * the only characters that need escaping.
+ */
+export const escapeCHStringLiteral = (s: string): string => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
 export const escapeIdentifier = (id: string): string => {
   return id ? `"${id.replace(/"/g, '""')}"` : '';
 };
@@ -785,6 +794,18 @@ const convertTimeFieldToMilliseconds = (columnIdentifier: string) =>
 /**
  * Concatenates query parts with no empty spaces.
  */
+/**
+ * Returns the alias for an aggregate, with spaces replaced by underscores. An alias that is still not a plain
+ * identifier (it has a hyphen or a dot, or starts with a digit) is quoted, since ClickHouse rejects it bare.
+ */
+const getAggregateAlias = (alias?: string): string => {
+  const normalized = alias?.replace(/ /g, '_');
+  if (!normalized) {
+    return '';
+  }
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(normalized) ? normalized : escapeIdentifier(normalized);
+};
+
 const concatQueryParts = (parts: readonly string[]): string => {
   let query = '';
   for (let i = 0; i < parts.length; i++) {

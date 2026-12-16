@@ -339,6 +339,14 @@ describe('planSqlLogsVolume', () => {
       expectDeclined(planSqlLogsVolume(rawSql, HOURLY, timeColumns()), 'TimeColumnNotAnIdentifier');
     });
 
+    it('buckets on a time column aliased with a keyword', () => {
+      const { sql, timeName } = expectPlan(
+        planSqlLogsVolume('SELECT Timestamp AS first, Body FROM t', HOURLY, timeColumns())
+      );
+      expect(timeName).toBe('first');
+      expect(sql).toContain('toStartOfInterval(toDateTime(src."first"), INTERVAL 1 HOUR) AS "time"');
+    });
+
     it('declines a qualified first projection it cannot interpret', () => {
       expectDeclined(
         planSqlLogsVolume('SELECT l.Timestamp FROM t AS l', HOURLY, timeColumns()),

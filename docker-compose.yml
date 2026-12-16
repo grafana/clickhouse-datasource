@@ -17,6 +17,8 @@ services:
       - GF_FEATURE_TOGGLES_splashScreen=false
       - GF_FEATURE_TOGGLES_newClickhouseConfigPageDesign=true
       - GF_FEATURE_TOGGLES_clickHouseConfigValidation=true
+      # The E2E suite outlasts the default 10-minute session rotation, and API request contexts reuse the login cookie without rotating it.
+      - GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES=60
 
   clickhouse-server:
     image: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:-latest-alpine}

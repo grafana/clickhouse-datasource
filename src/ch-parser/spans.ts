@@ -1,4 +1,5 @@
 import { Lexer } from './lexer';
+import { isSetOperator } from './parser';
 import { Token, TokenType } from './types';
 
 /** Why a statement cannot be treated as a single top-level SELECT. Not errors: callers fall back. */
@@ -180,6 +181,11 @@ function isIdentifier(token: Token): boolean {
   return token.type === TokenType.QuotedIdentifier || (token.type === TokenType.BareWord && !token.isKeyword());
 }
 
+// After AS, ClickHouse takes any word as the alias, keywords such as `first` or `index` included.
+function isAliasName(token: Token): boolean {
+  return token.type === TokenType.QuotedIdentifier || token.type === TokenType.BareWord;
+}
+
 interface DepthToken {
   token: Token;
   depth: number;
@@ -211,7 +217,7 @@ function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[]
     if (asIndex !== -1) {
       const left = group.slice(0, asIndex);
       const right = group.slice(asIndex + 1);
-      if (right.length !== 1 || !isIdentifier(right[0].token)) {
+      if (right.length !== 1 || !isAliasName(right[0].token)) {
         return {};
       }
       const outputName = unquoteIdentifier(right[0].token.text);
@@ -235,6 +241,30 @@ function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[]
 
     return {};
   });
+}
+
+/**
+ * The items of the select list between `begin` and `end` of `sql`, read like the top-level select
+ * list above. Unlike scanTopLevelSelect it accepts any shape, since SQL autocomplete runs on
+ * queries the user is still typing.
+ */
+export function selectListItems(sql: string, begin: number, end: number): SelectItem[] {
+  const lexer = new Lexer(sql.substring(begin, end));
+  const tokens: DepthToken[] = [];
+  let depth = 0;
+  for (let token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken()) {
+    if (!token.isSignificant()) {
+      continue;
+    }
+    if (CLOSERS.has(token.type)) {
+      depth--;
+    }
+    tokens.push({ token, depth });
+    if (OPENERS.has(token.type)) {
+      depth++;
+    }
+  }
+  return parseSelectItems(tokens, 0);
 }
 
 /** `LIMIT [+|-]n [, m] [WITH TIES] [OFFSET k [ROWS]] [FORMAT name] [;]`, running to end of input. */
@@ -427,11 +457,18 @@ export function scanTopLevelSelect(sql: string): ScanResult {
 
   const topLevel = significant.filter((e) => e.depth === 0);
 
-  // `format`, `settings` and `EXCEPT` all mean something different before the FROM than after.
+  // A top-level UNION, INTERSECT or EXCEPT combines several selects. isSetOperator tells a
+  // set operator apart from an EXCEPT column modifier or a column named `except`. The
+  // lookahead reads every significant token, not only the top-level ones, so
+  // `EXCEPT (SELECT ...)` sees the SELECT inside the bracket.
+  const hasSetOperation = significant.some(
+    (e, i) => e.depth === 0 && isSetOperator(e.token, significant[i + 1]?.token, significant[i + 2]?.token)
+  );
+
+  // `format` and `settings` mean something different before the FROM than after.
   let selectCount = 0;
   let selectIndex = -1;
   let fromIndex = -1;
-  let hasSetOperation = false;
   let hasExtraStatement = false;
 
   for (let i = 0; i < topLevel.length; i++) {
@@ -443,10 +480,6 @@ export function scanTopLevelSelect(sql: string): ScanResult {
       }
     } else if (token.matchKeyword('FROM') && fromIndex === -1) {
       fromIndex = i;
-    } else if (token.matchKeyword('UNION') || token.matchKeyword('INTERSECT')) {
-      hasSetOperation = true;
-    } else if (token.matchKeyword('EXCEPT') && fromIndex !== -1) {
-      hasSetOperation = true;
     } else if (token.type === TokenType.Semicolon && i !== topLevel.length - 1) {
       hasExtraStatement = true;
     }

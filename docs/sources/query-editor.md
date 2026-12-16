@@ -62,6 +62,37 @@ Filter operators are tailored to the selected field type. Numeric fields offer c
 
 The compact editor also includes a generated SQL preview. Use **Copy** to copy the generated query, or **Open in SQL editor** to switch to the SQL editor for manual customization.
 
+### Metrics query mode
+
+When a data source is configured in **Single source** mode for **Metrics**, the query builder works like a metrics browser for the OpenTelemetry ClickHouse exporter tables. You never pick a table: the metric decides which table is read.
+
+1. **Metric**: search all metrics with data in the dashboard time range. Each entry shows its type (gauge, counter, up-down counter, histogram, exponential histogram, summary), unit, and description.
+1. **Function**: what to compute for each series and time interval. The options depend on the metric type, and the most common one is preselected:
+
+   | Metric type             | Functions                                                    | Default  |
+   | ----------------------- | ------------------------------------------------------------ | -------- |
+   | Gauge                   | Average, Min, Max, Last                                      | Average  |
+   | Counter (monotonic sum) | Rate (per second), Increase (per interval)                   | Rate     |
+   | Up-down counter         | Last, Average, Min, Max                                      | Last     |
+   | Histogram               | Quantile, Rate, Increase, Sum rate, Average value, Heatmap   | Quantile |
+   | Exponential histogram   | Rate, Increase, Sum rate, Average value                      | Rate     |
+   | Summary                 | Quantile (reported quantiles), Rate, Increase, Sum rate, Average value | Quantile |
+
+   Rates and increases handle counter resets and both cumulative and delta temporality. Histogram quantiles merge the bucket counts of all series in a group and interpolate within the bucket, like PromQL's `histogram_quantile`. Select several quantiles to get one value per quantile, for example `p50`, `p95`, and `p99`. Series with different bucket bounds (for example an SDK's defaults next to the Collector's own) are merged by bound.
+
+   **Heatmap** returns the observations per bucket and interval of all series as one histogram, for the **Heatmap** panel: one row per bucket, named by its upper bound (`le`), the last one `+Inf`. Group by doesn't apply. Choose the Heatmap visualization; it reads the buckets as they are, with no **Calculate from data** needed. It is only offered in dashboards: Explore has no heatmap view and its fine step needs more rows than Explore returns, so a heatmap query opened there shows quantiles instead.
+
+1. **Aggregate … by**: how the series of each group are combined (`sum`, `avg`, `min`, `max`, `count`), and which labels form the groups. Labels are listed from the metric's data point attributes, resource attributes (such as `service.name` or `k8s.pod.name`), and scope attributes, plus the `ServiceName` and `ScopeName` columns. Leave the labels empty for a single series. A series whose group by labels are all empty is named after those empty labels (for example `container.cpu.time {ServiceName=""}`), so the legend shows which labels it is missing.
+1. **Filters**: narrow the series by label, with value suggestions for the selected metric. Dashboard variables are offered as values too; see [Metrics variables](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#metrics-variables).
+
+Like PromQL, values are computed per series first (a series is one combination of resource, scope, and data point attributes) and then aggregated per group, so a gauge reported every 10 seconds is not counted several times when summed across pods. Rates divide each increase by the time it actually covers, so they stay correct at any zoom level.
+
+When you pick a metric, the editor detects how often it's exported and never uses time buckets shorter than twice that interval (shown as the **Min interval** placeholder), so every instance has a point in each bucket and sums across instances don't jump. The generated SQL shows this as `greatest($__interval_s, <seconds>)`.
+
+OpenTelemetry requires every instance to have a unique identity, usually `service.instance.id`. When several instances send a metric with identical resource attributes, their points mix in one series and rates and averages become wrong. The editor detects this and shows a warning with the number of affected series. Fix it at the source, for example with the Collector's `k8sattributes` or `resourcedetection` processor.
+
+Use **Open in SQL editor** to start from the generated SQL.
+
 ## Build queries
 
 You can build queries using the **SQL editor** (raw SQL) or the **Query builder**. Queries can include macros for dynamic parts such as time range filters.
@@ -168,7 +199,7 @@ When the plugin cannot guarantee a correct count it declines, and Grafana draws 
 - No log timestamp column is configured, so there is nothing to bucket on. A data source configured with only a lower-precision _filter_ timestamp declines too.
 - The query does not select the configured timestamp column first, or selects it as an expression.
 - A `SELECT *` query reads anything other than the configured logs table, including a CTE that shadows its name.
-- The query uses a construct that changes which rows exist: `SETTINGS`, `LIMIT n BY`, `WITH FILL`, `WITH TOTALS`, `UNION`, an interval macro, or more than one statement.
+- The query uses a construct that changes which rows exist: `SETTINGS`, `LIMIT n BY`, `WITH FILL`, `WITH TOTALS`, a set operation (`UNION`, `INTERSECT`, or `EXCEPT`), an interval macro, or more than one statement.
 - The query ends in a row limit the plugin cannot parse, such as `LIMIT (500)` or `LIMIT ${maxRows}`.
 
 Grafana renders one histogram per panel, so a single query that cannot be aggregated makes every query in that panel fall back, including query builder queries.
@@ -207,6 +238,8 @@ FROM mgbench.logs1
 GROUP BY machine_group, log_time
 ORDER BY log_time
 ```
+
+The plugin converts this result into one series for each group. The converted result has one cell for each distinct timestamp in each series, and its size has no limit by default. An administrator can set a limit in cells with `long_to_wide_cell_limit` in the `[plugin.grafana-clickhouse-datasource]` section of the Grafana configuration. A value of 0 removes the limit. When a converted result passes the limit, the query fails with an error that asks you to add filters or aggregation. To stay under the limit, bucket the time column with `$__timeInterval` or reduce the number of groups.
 
 ## Tables
 

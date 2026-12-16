@@ -2,9 +2,14 @@ package plugin
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,7 +171,8 @@ func TestMergeOpenTelemetryLabels(t *testing.T) {
 			require.NoError(t, json.Unmarshal(labelValue.(json.RawMessage), &labelsMap))
 			return labelsMap
 		}
-		assert.Equal(t, map[string]any{"Tags": []any{"a", "b"}}, labelsAt(0))
+		// An array is its JSON text, as Grafana shows it.
+		assert.Equal(t, map[string]any{"Tags": `["a","b"]`}, labelsAt(0))
 		assert.Equal(t, map[string]any{"Tags": "plain"}, labelsAt(1))
 		assert.Equal(t, map[string]any{"Tags": float64(42)}, labelsAt(2))
 		assert.Equal(t, map[string]any{"Tags.k": "v"}, labelsAt(3))
@@ -195,6 +201,69 @@ func TestMergeOpenTelemetryLabels(t *testing.T) {
 		require.NoError(t, json.Unmarshal(labelValue.(json.RawMessage), &labelsMap))
 		assert.Equal(t, map[string]any{"LogAttributes.foo": "bar"}, labelsMap)
 	})
+}
+
+func TestMergeOpenTelemetryLabelsKeepsIntegerDigits(t *testing.T) {
+	frame := &data.Frame{
+		Fields: []*data.Field{
+			data.NewField("JsonBody", nil, []json.RawMessage{json.RawMessage(
+				`{"id":9007199254740993,"negative":-9007199254740993,"max":18446744073709551615,"count":42,"ratio":1.5,"large":1e300,"ids":[9007199254740993,1]}`,
+			)}),
+		},
+	}
+
+	err := mergeOpenTelemetryLabels(frame, []string{"JsonBody"}, nil)
+	require.NoError(t, err)
+
+	labelValue, _ := frame.Fields[0].ConcreteAt(0)
+	assert.JSONEq(t, `{
+		"JsonBody.id": "9007199254740993",
+		"JsonBody.negative": "-9007199254740993",
+		"JsonBody.max": "18446744073709551615",
+		"JsonBody.count": 42,
+		"JsonBody.ratio": 1.5,
+		"JsonBody.large": 1e300,
+		"JsonBody.ids": "[9007199254740993,1]"
+	}`, string(labelValue.(json.RawMessage)))
+}
+
+func TestMergeOpenTelemetryLabelsKeepsTextAfterTheValueWhole(t *testing.T) {
+	frame := &data.Frame{
+		Fields: []*data.Field{
+			data.NewField("JsonBody", nil, []json.RawMessage{json.RawMessage(`{"a":1} {"b":2}`)}),
+		},
+	}
+
+	err := mergeOpenTelemetryLabels(frame, []string{"JsonBody"}, nil)
+	require.NoError(t, err)
+
+	labelValue, _ := frame.Fields[0].ConcreteAt(0)
+	assert.JSONEq(t, `{"JsonBody": "{\"a\":1} {\"b\":2}"}`, string(labelValue.(json.RawMessage)))
+}
+
+func TestLabelValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  any
+	}{
+		{name: "an integer a float64 holds exactly", value: json.Number("9007199254740992"), want: json.Number("9007199254740992")},
+		{name: "a negative integer a float64 holds exactly", value: json.Number("-9007199254740992"), want: json.Number("-9007199254740992")},
+		{name: "an integer beyond 2^53", value: json.Number("9007199254740993"), want: "9007199254740993"},
+		{name: "an integer below -2^53", value: json.Number("-9007199254740993"), want: "-9007199254740993"},
+		{name: "an integer beyond int64", value: json.Number("18446744073709551615"), want: "18446744073709551615"},
+		{name: "a fraction", value: json.Number("1.5"), want: json.Number("1.5")},
+		{name: "an exponent", value: json.Number("9.007199254740993e15"), want: json.Number("9.007199254740993e15")},
+		{name: "an array, as its JSON text", value: []any{json.Number("9007199254740993"), json.Number("1")}, want: "[9007199254740993,1]"},
+		{name: "an array with HTML characters", value: []any{"<a&b>"}, want: `["<a&b>"]`},
+		{name: "a string", value: "9007199254740993", want: "9007199254740993"},
+		{name: "a boolean", value: true, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, labelValue(tt.value))
+		})
+	}
 }
 
 func TestIsExcludedPath(t *testing.T) {
@@ -569,6 +638,16 @@ func TestMutateQueryError(t *testing.T) {
 			wantSource: backend.DefaultErrorSource,
 		},
 		{
+			name:       "wrapped downstream error stays downstream",
+			err:        fmt.Errorf("%w: %w", sqlds.ErrorQuery, backend.DownstreamError(io.EOF)),
+			wantSource: backend.ErrorSourceDownstream,
+		},
+		{
+			name:       "io.EOF from a query uses default source",
+			err:        fmt.Errorf("%w: %w", sqlds.ErrorQuery, io.EOF),
+			wantSource: backend.DefaultErrorSource,
+		},
+		{
 			name:       "unknown error uses default source",
 			err:        errors.New("something went very wrong"),
 			wantSource: backend.DefaultErrorSource,
@@ -826,6 +905,15 @@ func TestMutateQueryData_XGrafanaUserForwarding(t *testing.T) {
 
 		assert.Empty(t, req.GetHTTPHeader("X-Grafana-User"))
 	})
+}
+
+func TestSettingsLongToWideCellLimit(t *testing.T) {
+	config := backend.DataSourceInstanceSettings{
+		JSONData:                []byte(`{"host": "test", "port": 443}`),
+		DecryptedSecureJSONData: map[string]string{},
+	}
+	ds := (&Clickhouse{}).Settings(t.Context(), config)
+	assert.Zero(t, ds.LongToWideCellLimit)
 }
 
 func TestSettingsForwardHeadersWithJWT(t *testing.T) {
@@ -1204,6 +1292,127 @@ func TestQueryLocation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.timeZone, func(t *testing.T) {
 			assert.Equal(t, tc.want, queryLocation(tc.timeZone))
+		})
+	}
+}
+
+// closingListener closes each connection after the client's first write.
+// Closing with that write unread makes the kernel send a reset, not EOF.
+func closingListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = conn.Read(make([]byte, 64*1024))
+				_ = conn.Close()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func closedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return addr
+}
+
+func TestNativeDialFailureIsDownstream(t *testing.T) {
+	tests := []struct {
+		name   string
+		addr   string
+		secure bool
+		wantIs error
+	}{
+		{name: "server closes during TLS handshake", addr: closingListener(t), secure: true, wantIs: io.EOF},
+		{name: "server closes during native handshake", addr: closingListener(t), secure: false, wantIs: io.EOF},
+		{name: "connection refused", addr: closedPort(t), secure: true, wantIs: syscall.ECONNREFUSED},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, port, err := net.SplitHostPort(tt.addr)
+			require.NoError(t, err)
+			portNum, err := strconv.ParseInt(port, 10, 64)
+			require.NoError(t, err)
+			settings := Settings{
+				Host:               host,
+				Port:               portNum,
+				Protocol:           "native",
+				Secure:             tt.secure,
+				InsecureSkipVerify: true,
+				DialTimeout:        5,
+				QueryTimeout:       5,
+			}
+
+			opts, err := buildClickHouseOptions(t.Context(), settings, nil)
+			require.NoError(t, err)
+			db := clickhouse.OpenDB(opts)
+			t.Cleanup(func() { _ = db.Close() })
+
+			rows, err := db.QueryContext(t.Context(), "SELECT 1")
+			if err == nil {
+				_ = rows.Close()
+			}
+			require.Error(t, err, "QueryContext must fail to dial")
+			assert.ErrorIs(t, err, tt.wantIs)
+
+			got := (&Clickhouse{}).MutateQueryError(fmt.Errorf("%w: %w", sqlds.ErrorQuery, err))
+			assert.Equal(t, backend.ErrorSourceDownstream, got.ErrorSource())
+		})
+	}
+}
+
+func TestNativeDialContextTimeoutCoversTLSHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+
+	dial := nativeDialContext(100*time.Millisecond, &tls.Config{InsecureSkipVerify: true})
+	_, err = dial(t.Context(), ln.Addr().String())
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	var withSource backend.ErrorWithSource
+	require.ErrorAs(t, err, &withSource)
+	assert.Equal(t, backend.ErrorSourceDownstream, withSource.ErrorSource())
+}
+
+func TestBuildClickHouseOptionsDialContext(t *testing.T) {
+	tests := []struct {
+		protocol        string
+		wantDialContext bool
+	}{
+		{protocol: "native", wantDialContext: true},
+		{protocol: "http", wantDialContext: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.protocol, func(t *testing.T) {
+			settings := Settings{Host: "localhost", Port: 9440, Protocol: tt.protocol, Secure: true, DialTimeout: 5, QueryTimeout: 5}
+			opts, err := buildClickHouseOptions(t.Context(), settings, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantDialContext, opts.DialContext != nil)
 		})
 	}
 }

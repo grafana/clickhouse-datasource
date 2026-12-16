@@ -32,9 +32,9 @@ describe('FilterEditor', () => {
       expect(result.container.firstChild).not.toBeNull();
       expect(result.getAllByText(selectors.components.QueryEditor.QueryBuilder.WHERE.label).length).toBe(1);
       expect(result.getByTestId('query-builder-filters-add-button')).toBeInTheDocument();
-      expect(onFiltersChange).toBeCalledTimes(0);
+      expect(onFiltersChange).toHaveBeenCalledTimes(0);
       await userEvent.click(result.getByTestId('query-builder-filters-add-button'));
-      expect(onFiltersChange).toBeCalledTimes(1);
+      expect(onFiltersChange).toHaveBeenCalledTimes(1);
       expect(onFiltersChange).toHaveBeenCalledWith([defaultNewFilter]);
     });
     it('should render buttons and labels correctly', async () => {
@@ -106,10 +106,10 @@ describe('FilterEditor', () => {
       expect(result.getAllByTestId('query-builder-filters-inline-add-button').length).toBe(1);
       expect(result.getAllByTestId('query-builder-filters-remove-button').length).toBe(filters.length);
       await userEvent.click(result.getByTestId('query-builder-filters-inline-add-button'));
-      expect(onFiltersChange).toBeCalledTimes(1);
+      expect(onFiltersChange).toHaveBeenCalledTimes(1);
       expect(onFiltersChange).toHaveBeenNthCalledWith(1, [...filters, defaultNewFilter]);
       await userEvent.click(result.getAllByTestId('query-builder-filters-remove-button')[0]);
-      expect(onFiltersChange).toBeCalledTimes(2);
+      expect(onFiltersChange).toHaveBeenCalledTimes(2);
       expect(onFiltersChange).toHaveBeenNthCalledWith(2, [filters[1]]);
     });
   });
@@ -135,6 +135,25 @@ describe('FilterEditor', () => {
         />
       );
       expect(result.container.firstChild).not.toBeNull();
+    });
+    it('opens a filter without a type, as an earlier version saved one after switching from SQL', () => {
+      // Read from JSON, as a saved query is.
+      const filter = JSON.parse(
+        '{"key":"SeverityText","operator":"IS NOT NULL","condition":"AND","filterType":"custom"}'
+      );
+      const result = render(
+        <FilterEditor
+          allColumns={[]}
+          filter={filter}
+          index={0}
+          onFilterChange={() => {}}
+          removeFilter={() => {}}
+          datasource={mockDatasource}
+          database=""
+          table=""
+        />
+      );
+      expect(result.getByDisplayValue('SeverityText')).toBeInTheDocument();
     });
     const serviceFilter = (overrides: Partial<Filter> = {}) =>
       ({
@@ -725,6 +744,21 @@ describe('FilterEditor', () => {
       const result = render(<FilterValueEditor allColumns={[]} filter={filter} onFilterChange={onFilterChange} />);
       expect(result.container.firstChild).not.toBeNull();
       expect(result.getByTestId('query-builder-filters-single-string-value-container')).toBeInTheDocument();
+    });
+    // A JSON column's type lists its typed paths, which can name a number type, as `status UInt16` does.
+    it('should render the string input for a path of a JSON column whose type names a number type', async () => {
+      const filter: StringFilter = {
+        filterType: 'custom',
+        key: 'attributes',
+        mapKey: 'http.endpoint',
+        operator: FilterOperator.Equals,
+        type: 'JSON(`http.status` UInt16, `http.endpoint` String)',
+        condition: 'AND',
+        value: '',
+      };
+      const result = render(<FilterValueEditor allColumns={[]} filter={filter} onFilterChange={jest.fn()} />);
+      expect(result.getByTestId('query-builder-filters-single-string-value-container')).toBeInTheDocument();
+      expect(result.queryByTestId('query-builder-filters-number-value-container')).toBeNull();
     });
     it('should render input filter for multi value string', async () => {
       const filter: MultiFilter = {
