@@ -19,6 +19,13 @@
       "allowedVersions": "<13.2.0"
     },
     {
+      "description": "Every-major rule: an npm or Go major goes to a human, never the Claude gate. The renovate-approve workflow skips any PR labelled major-needs-human, and automerge is off so Renovate leaves the merge to that human",
+      "matchManagers": ["npm", "gomod"],
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "addLabels": ["major-needs-human", "needs-manual-review"]
+    },
+    {
       "description": "Use chore(deps) for all updates so release-please keeps dependency bumps out of the changelog",
       "matchPackageNames": ["*"],
       "semanticCommitType": "chore"
