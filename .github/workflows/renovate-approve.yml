@@ -17,9 +17,12 @@ on:
 
 permissions: {}
 
+# The model, effort and prompt were chosen together by replaying past Renovate
+# PRs through the gate. Changing one of them means re-running that evaluation,
+# not just editing a value here.
 env:
-  CLAUDE_REVIEW_MODEL: claude-sonnet-5
-  CLAUDE_REVIEW_EFFORT: high
+  CLAUDE_REVIEW_MODEL: claude-opus-5-5
+  CLAUDE_REVIEW_EFFORT: xhigh
 
 concurrency:
   group: renovate-approve
@@ -140,8 +143,17 @@ jobs:
               continue
             fi
 
-            # claude-gate wins when renovate applied both tier labels.
+            # Every-major rule: renovate.json gives every npm and Go major the
+            # major-needs-human label, and those are never approved here. This
+            # sits after the CI recovery above so their checks still get reruns
+            # and lock file failures still get flagged.
             labels=$(jq -c '[.labels[].name]' <<<"$pr_data")
+            if jq -e 'index("major-needs-human")' >/dev/null <<<"$labels"; then
+              echo "PR #$pr: skipping, a major update, a human decides it"
+              continue
+            fi
+
+            # claude-gate wins when renovate applied both tier labels.
             if jq -e 'index("claude-gate")' >/dev/null <<<"$labels"; then
               failed=$(jq -r --arg sha "$sha" '[.comments[] | select(.author.login == "data-sources-bot" and (.body | contains("renovate-approve: attempt-failed " + $sha)))] | length' <<<"$pr_data")
               if [ "$failed" -ge "$MAX_VERDICT_FAILURES" ]; then
@@ -234,6 +246,17 @@ jobs:
                dependencies, no maintainer-change or package-hijack signals.
             4. The update is a minor version bump, or a major bump whose breaking changes
                verifiably do not apply to this repository's usage.
+            5. No changed dependency is load-bearing (defined below).
+
+            Load-bearing dependencies: judge by role, not by name. A dependency is
+            load-bearing if it sits between the plugin and the system it talks to:
+            database drivers and client SDKs, protocol and wire-format libraries, TLS,
+            authentication and cryptography libraries, and the plugin SDK and its
+            transport. Indirect dependencies with that role count too.
+            A minor or major bump of a load-bearing dependency always goes to a human,
+            however safe it looks. For these you only decide whether the dependency is
+            load-bearing; if you are unsure, treat it as load-bearing. When this is the
+            reason for needs-human, name the dependency in the verdict.
 
             You have no write access to GitHub: you cannot post reviews or comments.
             Your decision is delivered through your final message. End it with exactly
