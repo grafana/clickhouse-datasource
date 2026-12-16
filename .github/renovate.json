@@ -19,9 +19,9 @@
       "allowedVersions": "<13.2.0"
     },
     {
-      "description": "Every-major rule: an npm or Go major goes to a human, never the Claude gate. The renovate-approve workflow skips any PR labelled major-needs-human, and automerge is off so Renovate leaves the merge to that human",
+      "description": "Every-major rule: an npm or Go major goes to a human, never the Claude gate. Replacements are included because Renovate can label a same-package major as a replacement. The renovate-approve workflow skips any PR labelled major-needs-human, and automerge is off so Renovate leaves the merge to that human",
       "matchManagers": ["npm", "gomod"],
-      "matchUpdateTypes": ["major"],
+      "matchUpdateTypes": ["major", "replacement"],
       "automerge": false,
       "addLabels": ["major-needs-human", "needs-manual-review"]
     },
