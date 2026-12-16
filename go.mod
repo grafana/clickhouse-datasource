@@ -8,7 +8,7 @@ require (
 	github.com/elazarl/goproxy v1.9.5
 	github.com/grafana/dsconfig/schema v0.0.14
 	github.com/grafana/grafana-plugin-sdk-go v0.303.1
-	github.com/grafana/macropro v1.1.0
+	github.com/grafana/macropro v1.3.0
 	github.com/grafana/sqlds/v5 v5.7.0
 	github.com/moby/moby/api v1.57.0
 	github.com/paulmach/orb v0.14.0
