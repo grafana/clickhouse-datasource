@@ -76,11 +76,9 @@ jobs:
             # Never overrule a person, and never judge the same commit twice:
             # either an approval that survived, or a needs-human comment
             # carrying this exact commit. A rebase moves the SHA and reopens
-            # the decision. Majors are never judged here: renovate.json gives
-            # every npm and Go major the major-needs-human label, so a human decides.
+            # the decision.
             skip=$(jq -r --arg sha "$sha" '
               if   ([.latestReviews[] | select(.state == "CHANGES_REQUESTED")] | length) > 0 then "a human requested changes"
-              elif (.labels | any(.name == "major-needs-human")) then "a major update, a human decides it"
               elif ([.latestReviews[] | select(.state == "APPROVED" and (.author.login == "data-sources-bot"))] | length) > 0 then "already approved"
               elif ([.comments[] | select((.author.login == "data-sources-bot") and (.body | contains("renovate-approve: judged " + $sha)))] | length) > 0 then "already judged this commit"
               else "" end' <<<"$pr_data")
@@ -145,8 +143,17 @@ jobs:
               continue
             fi
 
-            # claude-gate wins when renovate applied both tier labels.
+            # Every-major rule: renovate.json gives every npm and Go major the
+            # major-needs-human label, and those are never approved here. This
+            # sits after the CI recovery above so their checks still get reruns
+            # and lock file failures still get flagged.
             labels=$(jq -c '[.labels[].name]' <<<"$pr_data")
+            if jq -e 'index("major-needs-human")' >/dev/null <<<"$labels"; then
+              echo "PR #$pr: skipping, a major update, a human decides it"
+              continue
+            fi
+
+            # claude-gate wins when renovate applied both tier labels.
             if jq -e 'index("claude-gate")' >/dev/null <<<"$labels"; then
               failed=$(jq -r --arg sha "$sha" '[.comments[] | select(.author.login == "data-sources-bot" and (.body | contains("renovate-approve: attempt-failed " + $sha)))] | length' <<<"$pr_data")
               if [ "$failed" -ge "$MAX_VERDICT_FAILURES" ]; then
