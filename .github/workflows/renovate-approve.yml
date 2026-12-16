@@ -18,8 +18,8 @@ on:
 permissions: {}
 
 # The model, effort and prompt were chosen together by replaying past Renovate
-# PRs through the gate (grafana/data-sources#3080). Changing one of them means
-# re-running that evaluation, not just editing a value here.
+# PRs through the gate. Changing one of them means re-running that evaluation,
+# not just editing a value here.
 env:
   CLAUDE_REVIEW_MODEL: claude-opus-5-5
   CLAUDE_REVIEW_EFFORT: xhigh
