@@ -370,6 +370,21 @@ describe('FilterEditor', () => {
       expect(onFilterChange).toHaveBeenCalledWith(0, expect.objectContaining({ value: ['a', 'b', 'c'] }));
     });
 
+    it.each([
+      { value: [0, 1], remove: 'Remove 0', expected: [1] },
+      { value: [1, 0], remove: 'Remove 1', expected: [0] },
+    ])('keeps the 0 of an IN list $value read back from SQL', async ({ value, remove, expected }) => {
+      // A list read from SQL such as IN (0, 1) holds numbers, although MultiFilter.value is typed string[].
+      const { result, onFilterChange } = renderWithSuggestions(
+        serviceFilter({ operator: FilterOperator.In, value } as unknown as Partial<Filter>),
+        []
+      );
+
+      await userEvent.click(result.getByRole('button', { name: remove }));
+
+      expect(onFilterChange).toHaveBeenCalledWith(0, expect.objectContaining({ value: expected }));
+    });
+
     it('narrows suggestions by the other filters, skipping empty ones', async () => {
       const fetchDistinctValues = jest.fn(() => Promise.resolve(['GET /']));
       const ds = {
