@@ -155,19 +155,25 @@ For a variable with a large number of options, or one whose options come from an
 ```sql
 SELECT name
 FROM hosts
-WHERE name LIKE '$__searchFilter%'
+WHERE name LIKE '$__searchFilter'
 ORDER BY name
 LIMIT 100
 ```
 
-Typing `web` runs the query with `name LIKE 'web%'`. When nothing has been typed, the macro is replaced with an empty string, so the example above becomes `name LIKE '%'` and matches every host.
+Typing `web` runs the query with `name LIKE 'web%'`. When nothing has been typed, the macro is replaced with `%`, so the example above becomes `name LIKE '%'` and matches every host.
 
-The macro is written inside a single-quoted string, because it's replaced with the typed text escaped for use in one. It doesn't add the quotes itself, so you can place it in the middle of a pattern or a URL:
+This works like the `$__searchFilter` macro in the MySQL and PostgreSQL data sources: the typed text followed by `%`, and `%` alone when nothing is typed. A query written for one of those data sources, `WHERE name LIKE '$__searchFilter'`, works here without changes. The macro is written inside a single-quoted string, because it's replaced with the typed text escaped for use in one. It doesn't add the quotes itself.
+
+Because the `%` is always added, the macro matches names that start with the typed text. To match anywhere in the name, write `'%$__searchFilter'`. To use the typed text without the wildcard, for example in a URL, remove the last character:
 
 ```sql
 SELECT tenant.name AS __text, tenant.name AS __value
 FROM url(
-    concat('https://api.example.com/tenants/?name__isw=', encodeURLComponent('$__searchFilter'), '&limit=100'),
+    concat(
+        'https://api.example.com/tenants/?name__isw=',
+        encodeURLComponent(substring('$__searchFilter', 1, length('$__searchFilter') - 1)),
+        '&limit=100'
+    ),
     JSONAsObject
 )
 ARRAY JOIN json.results[] AS tenant
@@ -175,9 +181,10 @@ ARRAY JOIN json.results[] AS tenant
 
 A few things to know:
 
-- Quotes, backslashes, and control characters in the typed text are escaped, and the text is never read as a macro or as SQL. A query that uses `$__searchFilter` outside single quotes (for example `WHERE name = $__searchFilter`, or inside double quotes, backticks, or a `$$` string) is rejected with an error.
-- `%` and `_` that the user types are not escaped, so they still act as `LIKE` wildcards. A typed backslash is doubled in the literal, so inside a `LIKE` pattern ClickHouse reads it as an escape character.
-- The macro takes no arguments and only has a value in a variable query. In a panel query, written inside single quotes, it's replaced with an empty string.
+- Quotes, backslashes, and control characters in the typed text are escaped, and the text is never read as a macro or as SQL. A query that uses `$__searchFilter` outside single quotes (for example `WHERE name = $__searchFilter`, or inside double quotes, backticks, or a `$$` string) is rejected with an error. Occurrences inside comments (`--`, `/* */`, and `# ` or `#!` at the start of a comment) are ignored.
+- `%` and `_` that the user types are not escaped, so they still act as `LIKE` wildcards, as in the other SQL data sources. A typed backslash is doubled in the literal, so inside a `LIKE` pattern ClickHouse reads it as an escape character.
+- `${__searchFilter}` and `[[__searchFilter]]` are accepted and treated the same as `$__searchFilter`, so they follow the same quoting rule. Earlier versions pasted the typed text into the query unescaped for these forms, which is why a bare use such as `WHERE id = ${__searchFilter}` is now rejected.
+- The macro takes no arguments and only has a typed value in a variable query. In a panel query it is replaced with `%`.
 
 ## Query examples
 

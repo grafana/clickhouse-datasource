@@ -1,5 +1,5 @@
 import { ScopedVars } from '@grafana/data';
-import { SEARCH_FILTER_VAR, splitSearchFilter, withSearchFilter } from './searchFilter';
+import { normalizeSearchFilterMacro, SEARCH_FILTER_VAR, splitSearchFilter, withSearchFilter } from './searchFilter';
 
 describe('withSearchFilter', () => {
   it('adds the typed text as the __searchFilter scoped variable', () => {
@@ -65,4 +65,28 @@ describe('splitSearchFilter', () => {
       searchFilter: undefined,
     });
   });
+});
+
+describe('normalizeSearchFilterMacro', () => {
+  it.each([
+    ["a LIKE '${__searchFilter}'", "a LIKE '$__searchFilter'"],
+    ["a LIKE '[[__searchFilter]]'", "a LIKE '$__searchFilter'"],
+    ["a LIKE '${__searchFilter:raw}'", "a LIKE '$__searchFilter'"],
+    ["a LIKE '[[__searchFilter:sqlstring]]'", "a LIKE '$__searchFilter'"],
+    [
+      "a LIKE '${__searchFilter}' OR b LIKE '[[__searchFilter]]'",
+      "a LIKE '$__searchFilter' OR b LIKE '$__searchFilter'",
+    ],
+    ["a LIKE '${__searchFilter}_x'", "a LIKE '$__searchFilter()_x'"],
+    ["a LIKE '${__searchFilter}%'", "a LIKE '$__searchFilter%'"],
+  ])('rewrites %s', (from, to) => {
+    expect(normalizeSearchFilterMacro(from)).toBe(to);
+  });
+
+  it.each(["a LIKE '$__searchFilter'", 'a = ${other}', "a = '${__searchFilterX}'", 'SELECT 1'])(
+    'leaves %s alone',
+    (sql) => {
+      expect(normalizeSearchFilterMacro(sql)).toBe(sql);
+    }
+  );
 });

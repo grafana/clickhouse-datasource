@@ -346,7 +346,7 @@ const clickHouseComments = macropro.LineComment | macropro.BlockComment | macrop
 // $__timeInterval and $__timeFilter calls, which the macropro pass below then
 // expands like any other macro.
 //
-// $__searchFilter expands to an empty string here. Use
+// $__searchFilter expands to % here (nothing typed). Use
 // InterpolateWithSearchFilter to supply the text typed into a variable dropdown.
 func Interpolate(rawSQL string, q *sqlutil.Query) (string, error) {
 	return InterpolateWithSearchFilter(rawSQL, q, "")

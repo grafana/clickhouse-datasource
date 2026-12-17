@@ -1224,14 +1224,14 @@ func TestInterpolateMacros(t *testing.T) {
 	})
 
 	t.Run("expands $__searchFilter from the searchFilter field of the query model", func(t *testing.T) {
-		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name LIKE '$__searchFilter%'", TimeRange: timeRange}
+		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name LIKE '$__searchFilter'", TimeRange: timeRange}
 		got, err := interpolateMacros(t.Context(), q, json.RawMessage(`{"rawSql":"x","searchFilter":"it's"}`))
 		require.NoError(t, err)
 		assert.Equal(t, `SELECT name FROM hosts WHERE name LIKE 'it\'s%'`, got)
 	})
 
 	t.Run("expands $__searchFilter to nothing when the model has no searchFilter", func(t *testing.T) {
-		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name LIKE '$__searchFilter%'", TimeRange: timeRange}
+		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name LIKE '$__searchFilter'", TimeRange: timeRange}
 		for _, model := range []json.RawMessage{nil, json.RawMessage(`{}`), json.RawMessage(`{"searchFilter":""}`), json.RawMessage(`not json`), json.RawMessage(`{"searchFilter":5}`)} {
 			got, err := interpolateMacros(t.Context(), q, model)
 			require.NoError(t, err)
@@ -1268,7 +1268,7 @@ func TestSearchFilterThroughQueryData(t *testing.T) {
 	_, err := ds.QueryData(t.Context(), &backend.QueryDataRequest{
 		Queries: []backend.DataQuery{{
 			RefID: "A",
-			JSON:  []byte(`{"rawSql":"SELECT name FROM hosts WHERE name LIKE '$__searchFilter%'","searchFilter":"a' OR 1=1 --"}`),
+			JSON:  []byte(`{"rawSql":"SELECT name FROM hosts WHERE name LIKE '$__searchFilter'","searchFilter":"a' OR 1=1 --"}`),
 		}},
 	})
 	require.NoError(t, err)

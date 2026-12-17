@@ -58,17 +58,18 @@ func escapeStringLiteral(s string) string {
 	return b.String()
 }
 
-// searchFilter returns the handler that expands $__searchFilter to the text
-// typed into a query variable dropdown, escaped for use inside a single-quoted
-// ClickHouse string literal. The macro does not add the quotes itself, so it
-// can sit in the middle of a larger literal such as a LIKE pattern or a URL:
+// searchFilter returns the handler that expands $__searchFilter the way the
+// MySQL and Postgres data sources do: to the text typed into a query variable
+// dropdown followed by a % wildcard, and to % alone when nothing was typed. The
+// text is escaped for use inside a single-quoted ClickHouse string literal. The
+// macro does not add the quotes itself, so the query writes them:
 //
-//	WHERE name LIKE '$__searchFilter%'
+//	WHERE name LIKE '$__searchFilter'
 //
-// With nothing typed it expands to an empty string. The macro takes no
-// arguments.
+// The macro takes no arguments. Like the SQL data sources, it does not escape
+// % or _ in the typed text, so they act as LIKE wildcards.
 func searchFilter(value string) macropro.MacroFunc[struct{}] {
-	escaped := escapeStringLiteral(value)
+	escaped := escapeStringLiteral(value) + "%"
 	return func(_ macropro.QueryContext[struct{}], args []string) (string, error) {
 		if len(args) != 0 {
 			return "", badArgsErr(searchFilterMacro, 0, len(args), searchFilterMacro)
@@ -81,19 +82,53 @@ func searchFilter(value string) macropro.MacroFunc[struct{}] {
 // rawSQL sits inside a single-quoted string literal. The expansion is escaped
 // for that context only: written outside quotes, the typed text would land in
 // the query as SQL. Occurrences inside comments are ignored, because they are
-// stripped before expansion. Double quotes, backticks and dollar-quoted strings ($$...$$)
+// never run. Double quotes, backticks and dollar-quoted strings ($$...$$)
 // are rejected too, since the escaping above is not valid inside them.
+//
+// The scan follows the ClickHouse lexer, so a comment is only skipped where
+// ClickHouse skips it: "--" to the end of the line, "/* */", and "# " or "#!"
+// to the end of the line (a bare "#" is not a comment). An apostrophe inside
+// a comment must not open a string that only this check sees, and a quote
+// inside a string must not be read as a comment.
 func checkSearchFilterQuoting(rawSQL string) error {
 	if !strings.Contains(rawSQL, searchFilterMacro) {
 		return nil
 	}
-	sql := macropro.StripComments(rawSQL, clickHouseComments)
+	sql := rawSQL
 	misplaced := func() error {
-		return backend.DownstreamError(fmt.Errorf("%s must be written inside a single-quoted string literal, for example '%s%%'", searchFilterMacro, searchFilterMacro))
+		return backend.DownstreamError(fmt.Errorf("%s must be written inside a single-quoted string literal, for example '%s'", searchFilterMacro, searchFilterMacro))
+	}
+	lineEnd := func(i int) int {
+		if n := strings.IndexByte(sql[i:], '\n'); n >= 0 {
+			return i + n
+		}
+		return len(sql)
 	}
 
 	for i := 0; i < len(sql); {
 		switch c := sql[i]; c {
+		case '-':
+			if strings.HasPrefix(sql[i:], "--") {
+				i = lineEnd(i)
+				continue
+			}
+			i++
+		case '#':
+			if strings.HasPrefix(sql[i:], "# ") || strings.HasPrefix(sql[i:], "#!") {
+				i = lineEnd(i)
+				continue
+			}
+			i++
+		case '/':
+			if strings.HasPrefix(sql[i:], "/*") {
+				if end := strings.Index(sql[i+2:], "*/"); end >= 0 {
+					i += 2 + end + 2
+				} else {
+					i = len(sql)
+				}
+				continue
+			}
+			i++
 		case '\'':
 			// Walk to the closing quote. A doubled quote closes and reopens the
 			// literal, which this loop treats the same way.

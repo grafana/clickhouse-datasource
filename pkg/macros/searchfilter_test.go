@@ -57,13 +57,13 @@ func TestInterpolateWithSearchFilter(t *testing.T) {
 	}{
 		{
 			name:   "prefix match",
-			sql:    "SELECT name FROM hosts WHERE name LIKE '$__searchFilter%'",
+			sql:    "SELECT name FROM hosts WHERE name LIKE '$__searchFilter'",
 			filter: "web",
 			want:   "SELECT name FROM hosts WHERE name LIKE 'web%'",
 		},
 		{
 			name:   "empty filter leaves a match-all pattern",
-			sql:    "SELECT name FROM hosts WHERE name LIKE '$__searchFilter%'",
+			sql:    "SELECT name FROM hosts WHERE name LIKE '$__searchFilter'",
 			filter: "",
 			want:   "SELECT name FROM hosts WHERE name LIKE '%'",
 		},
@@ -71,17 +71,17 @@ func TestInterpolateWithSearchFilter(t *testing.T) {
 			name:   "whole literal",
 			sql:    "SELECT name FROM hosts WHERE name = '$__searchFilter'",
 			filter: "web-01",
-			want:   "SELECT name FROM hosts WHERE name = 'web-01'",
+			want:   "SELECT name FROM hosts WHERE name = 'web-01%'",
 		},
 		{
-			name:   "inside a URL, as in the table function example",
+			name:   "inside a URL: the wildcard is appended there too",
 			sql:    "SELECT * FROM url('https://api.example.com/tenants/?name__isw=$__searchFilter&limit=100', JSONAsObject)",
 			filter: "acme",
-			want:   "SELECT * FROM url('https://api.example.com/tenants/?name__isw=acme&limit=100', JSONAsObject)",
+			want:   "SELECT * FROM url('https://api.example.com/tenants/?name__isw=acme%&limit=100', JSONAsObject)",
 		},
 		{
 			name:   "used more than once",
-			sql:    "SELECT * FROM t WHERE a LIKE '$__searchFilter%' OR b LIKE '%$__searchFilter%'",
+			sql:    "SELECT * FROM t WHERE a LIKE '$__searchFilter' OR b LIKE '%$__searchFilter'",
 			filter: "x",
 			want:   "SELECT * FROM t WHERE a LIKE 'x%' OR b LIKE '%x%'",
 		},
@@ -89,11 +89,11 @@ func TestInterpolateWithSearchFilter(t *testing.T) {
 			name:   "next to a function in the same literal",
 			sql:    "SELECT * FROM t WHERE positionCaseInsensitive(name, '$__searchFilter') > 0",
 			filter: "WeB",
-			want:   "SELECT * FROM t WHERE positionCaseInsensitive(name, 'WeB') > 0",
+			want:   "SELECT * FROM t WHERE positionCaseInsensitive(name, 'WeB%') > 0",
 		},
 		{
 			name:   "single quote cannot end the literal",
-			sql:    "SELECT * FROM t WHERE name LIKE '$__searchFilter%'",
+			sql:    "SELECT * FROM t WHERE name LIKE '$__searchFilter'",
 			filter: "x' OR 1=1 --",
 			want:   `SELECT * FROM t WHERE name LIKE 'x\' OR 1=1 --%'`,
 		},
@@ -101,41 +101,41 @@ func TestInterpolateWithSearchFilter(t *testing.T) {
 			name:   "closing quote and a stacked statement",
 			sql:    "SELECT * FROM t WHERE name = '$__searchFilter'",
 			filter: "'; DROP TABLE t; --",
-			want:   `SELECT * FROM t WHERE name = '\'; DROP TABLE t; --'`,
+			want:   `SELECT * FROM t WHERE name = '\'; DROP TABLE t; --%'`,
 		},
 		{
 			name:   "backslash cannot escape the closing quote",
 			sql:    "SELECT * FROM t WHERE name = '$__searchFilter'",
 			filter: `\`,
-			want:   `SELECT * FROM t WHERE name = '\\'`,
+			want:   `SELECT * FROM t WHERE name = '\\%'`,
 		},
 		{
 			name:   "backslash followed by a quote",
 			sql:    "SELECT * FROM t WHERE name = '$__searchFilter'",
 			filter: `\' OR 1=1 --`,
-			want:   `SELECT * FROM t WHERE name = '\\\' OR 1=1 --'`,
+			want:   `SELECT * FROM t WHERE name = '\\\' OR 1=1 --%'`,
 		},
 		{
 			name:   "newline stays inside the literal",
 			sql:    "SELECT * FROM t WHERE name = '$__searchFilter'",
 			filter: "a\nb",
-			want:   `SELECT * FROM t WHERE name = 'a\nb'`,
+			want:   `SELECT * FROM t WHERE name = 'a\nb%'`,
 		},
 		{
 			name:   "typed macro text is not expanded",
 			sql:    "SELECT * FROM t WHERE name = '$__searchFilter'",
 			filter: "$__timeFilter(ts) $__fromTime",
-			want:   "SELECT * FROM t WHERE name = '$__timeFilter(ts) $__fromTime'",
+			want:   "SELECT * FROM t WHERE name = '$__timeFilter(ts) $__fromTime%'",
 		},
 		{
 			name:   "typed text containing the macro name is not expanded again",
 			sql:    "SELECT * FROM t WHERE name = '$__searchFilter'",
 			filter: "$__searchFilter",
-			want:   "SELECT * FROM t WHERE name = '$__searchFilter'",
+			want:   "SELECT * FROM t WHERE name = '$__searchFilter%'",
 		},
 		{
 			name:   "works next to other macros",
-			sql:    "SELECT name FROM t WHERE $__timeFilter(ts) AND name LIKE '$__searchFilter%'",
+			sql:    "SELECT name FROM t WHERE $__timeFilter(ts) AND name LIKE '$__searchFilter'",
 			filter: "a",
 			want:   "SELECT name FROM t WHERE ts >= toDateTime(1415792726) AND ts <= toDateTime(1447328726) AND name LIKE 'a%'",
 		},
@@ -169,7 +169,7 @@ func TestInterpolateWithSearchFilter(t *testing.T) {
 }
 
 func TestInterpolateExpandsSearchFilterToEmpty(t *testing.T) {
-	q := &sqlutil.Query{RawSQL: "SELECT name FROM t WHERE name LIKE '$__searchFilter%'"}
+	q := &sqlutil.Query{RawSQL: "SELECT name FROM t WHERE name LIKE '$__searchFilter'"}
 	got, err := Interpolate(q.RawSQL, q)
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT name FROM t WHERE name LIKE '%'", got)
@@ -192,6 +192,10 @@ func TestInterpolateWithSearchFilterRejectsUnquotedUse(t *testing.T) {
 		{name: "bare after a heredoc that contains a quote", sql: "SELECT $$it's$$, x = $__searchFilter"},
 		{name: "bare after a comment that contains a quote", sql: "SELECT 1 /* it's */ WHERE a = $__searchFilter"},
 		{name: "bare at the end of the query", sql: "SELECT $__searchFilter"},
+		{name: "apostrophe in a hash comment does not hide a bare use", sql: "SELECT count() FROM numbers(5) # don't filter by tenant\nWHERE number = $__searchFilter -- user's id"},
+		{name: "apostrophe in a #! comment does not hide a bare use", sql: "SELECT 1 #! don't\nWHERE a = $__searchFilter -- it's"},
+		{name: "a hash inside a string is not a comment", sql: "SELECT '# it' WHERE a = $__searchFilter"},
+		{name: "a comment marker inside a string does not hide a bare use", sql: "SELECT '-- ', a = $__searchFilter"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,27 +218,47 @@ func TestInterpolateWithSearchFilterAcceptsQuotedUseThatLooksTricky(t *testing.T
 		{
 			name: "after a literal with an escaped quote",
 			sql:  `SELECT * FROM t WHERE a = 'it\'s' AND b = '$__searchFilter'`,
-			want: `SELECT * FROM t WHERE a = 'it\'s' AND b = 'v'`,
+			want: `SELECT * FROM t WHERE a = 'it\'s' AND b = 'v%'`,
 		},
 		{
 			name: "after a literal with a doubled quote",
 			sql:  "SELECT * FROM t WHERE a = 'it''s' AND b = '$__searchFilter'",
-			want: "SELECT * FROM t WHERE a = 'it''s' AND b = 'v'",
+			want: "SELECT * FROM t WHERE a = 'it''s' AND b = 'v%'",
 		},
 		{
 			name: "after a double-quoted identifier that holds a quote",
 			sql:  `SELECT "it's" FROM t WHERE b = '$__searchFilter'`,
-			want: `SELECT "it's" FROM t WHERE b = 'v'`,
+			want: `SELECT "it's" FROM t WHERE b = 'v%'`,
 		},
 		{
 			name: "after a heredoc",
 			sql:  "SELECT $$it's$$ FROM t WHERE b = '$__searchFilter'",
-			want: "SELECT $$it's$$ FROM t WHERE b = 'v'",
+			want: "SELECT $$it's$$ FROM t WHERE b = 'v%'",
+		},
+		{
+			name: "after a hash comment that holds an apostrophe",
+			sql:  "SELECT 1 # don't touch\nWHERE b = '$__searchFilter'",
+			want: "SELECT 1 # don't touch\nWHERE b = 'v%'",
+		},
+		{
+			name: "after a #! comment that holds an apostrophe",
+			sql:  "SELECT 1 #! don't touch\nWHERE b = '$__searchFilter'",
+			want: "SELECT 1 #! don't touch\nWHERE b = 'v%'",
+		},
+		{
+			name: "empty parentheses end the macro name before a name character",
+			sql:  "SELECT * FROM t WHERE b LIKE '$__searchFilter()_x'",
+			want: "SELECT * FROM t WHERE b LIKE 'v%_x'",
+		},
+		{
+			name: "a bare occurrence only inside a hash comment",
+			sql:  "SELECT 1 # a = $__searchFilter\nWHERE b = '$__searchFilter'",
+			want: "SELECT 1 # a = v%\nWHERE b = 'v%'",
 		},
 		{
 			name: "a bare occurrence only inside a comment",
 			sql:  "SELECT 1 /* $__searchFilter */ WHERE b = '$__searchFilter'",
-			want: "SELECT 1 " + strings.Repeat(" ", len("/* $__searchFilter */")) + " WHERE b = 'v'",
+			want: "SELECT 1 " + strings.Repeat(" ", len("/* $__searchFilter */")) + " WHERE b = 'v%'",
 		},
 	}
 	for _, tc := range tests {
@@ -256,7 +280,7 @@ func TestInterpolateWithSearchFilterRejectsArguments(t *testing.T) {
 }
 
 func TestInterpolateWithSearchFilterAfterStatementMacro(t *testing.T) {
-	sql := "SELECT $__timeInterval(ts) AS t FROM x WHERE name LIKE '$__searchFilter%'"
+	sql := "SELECT $__timeInterval(ts) AS t FROM x WHERE name LIKE '$__searchFilter'"
 	q := &sqlutil.Query{RawSQL: sql, Interval: time.Minute}
 	got, err := InterpolateWithSearchFilter(sql, q, "a'b")
 	require.NoError(t, err)

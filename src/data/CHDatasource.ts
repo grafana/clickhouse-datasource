@@ -85,7 +85,7 @@ import {
   TIME_FIELD_ALIAS,
 } from './logs';
 import { applyMinIntervalToScopedVars } from './queryInterval';
-import { splitSearchFilter, withSearchFilter } from './searchFilter';
+import { normalizeSearchFilterMacro, splitSearchFilter, withSearchFilter } from './searchFilter';
 import {
   escapeIdentifier,
   generateSql,
@@ -752,6 +752,7 @@ export class Datasource
     // $__searchFilter is expanded there as an escaped string literal. Left in the scoped vars,
     // the template service would paste it into the SQL unescaped.
     const { scopedVars, searchFilter } = splitSearchFilter(scoped);
+    rawQuery = normalizeSearchFilterMacro(rawQuery);
     rawQuery = this.replace(rawQuery, applyMinIntervalToScopedVars(scopedVars, query.minInterval)) || '';
 
     if (!this.skipAdHocFilter) {

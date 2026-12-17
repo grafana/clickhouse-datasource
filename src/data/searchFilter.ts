@@ -42,3 +42,29 @@ export function splitSearchFilter(scopedVars: ScopedVars): {
   const searchFilter = typeof value === 'string' && value !== '' ? value : undefined;
   return { scopedVars: rest, searchFilter };
 }
+
+// ${__searchFilter}, ${__searchFilter:format} and [[__searchFilter]], and the character after them.
+const BRACE_FORMS = /\$\{__searchFilter(?::[^}]*)?\}|\[\[__searchFilter(?::[^\]]*)?\]\]/g;
+
+/**
+ * Rewrites the brace forms of the macro, ${__searchFilter} and [[__searchFilter]], to
+ * $__searchFilter.
+ *
+ * Before this macro had its own handling, the template service filled those forms in
+ * with the typed text. The text now goes to the backend as its own field, so the forms
+ * are rewritten to the plain macro, which keeps queries that used them working and gets
+ * the same escaping and quoting check as the plain form. A format after the name
+ * (${__searchFilter:raw}) is dropped: the backend does the escaping.
+ *
+ * When a name character follows ($__searchFilter would read it as part of the macro
+ * name) the macro is written with empty parentheses.
+ */
+export function normalizeSearchFilterMacro(sql: string): string {
+  if (!sql.includes('__searchFilter')) {
+    return sql;
+  }
+  return sql.replace(BRACE_FORMS, (match, offset: number) => {
+    const next = sql.charAt(offset + match.length);
+    return /[A-Za-z0-9_]/.test(next) ? '$__searchFilter()' : '$__searchFilter';
+  });
+}

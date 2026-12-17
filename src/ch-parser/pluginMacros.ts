@@ -138,8 +138,8 @@ export const pluginMacros: PluginMacro[] = [
     name: '$__searchFilter',
     isFunction: false,
     documentation:
-      'Replaced by the text typed into a query variable drop-down, escaped for use inside a single-quoted string. Empty when nothing is typed. Write it inside single quotes',
-    example: "name LIKE '$__searchFilter%'",
+      'Replaced by the text typed into a query variable drop-down followed by %, escaped for use inside a single-quoted string. Just % when nothing is typed. Write it inside single quotes, as in the MySQL and PostgreSQL data sources',
+    example: "name LIKE '$__searchFilter'",
   },
   {
     name: '$__adHocFilters',

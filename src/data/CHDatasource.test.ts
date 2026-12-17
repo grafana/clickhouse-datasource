@@ -219,7 +219,7 @@ describe('ClickHouseDatasource', () => {
       const instance = createInstance({ queryResponse });
       const querySpy = jest.spyOn(instance, 'query');
 
-      await instance.metricFindQuery("SELECT name FROM t WHERE name LIKE '$__searchFilter%'", {
+      await instance.metricFindQuery("SELECT name FROM t WHERE name LIKE '$__searchFilter'", {
         scopedVars: { namespace: { text: 'prod', value: 'prod' } },
         searchFilter: "it's",
       });
@@ -270,7 +270,7 @@ describe('ClickHouseDatasource', () => {
       expect(val).toEqual({ rawSql, editorType: EditorType.SQL });
     });
     describe('$__searchFilter', () => {
-      const sql = "SELECT name FROM t WHERE ns = ${namespace} AND name LIKE '$__searchFilter%'";
+      const sql = "SELECT name FROM t WHERE ns = ${namespace} AND name LIKE '$__searchFilter'";
       const query = { rawSql: sql, editorType: EditorType.SQL } as CHQuery;
 
       it('sends the typed text as the searchFilter field and keeps the macro in the SQL', () => {
@@ -290,6 +290,24 @@ describe('ClickHouseDatasource', () => {
         createInstance({}).applyTemplateVariables(query, { namespace, __searchFilter: { text: 'web', value: 'web' } });
 
         expect(spyOnReplace).toHaveBeenCalledWith(sql, { namespace }, expect.any(Function));
+      });
+
+      it.each([
+        ["name LIKE '${__searchFilter}'", "name LIKE '$__searchFilter'"],
+        ["name LIKE '[[__searchFilter]]'", "name LIKE '$__searchFilter'"],
+        ["name LIKE '${__searchFilter:raw}'", "name LIKE '$__searchFilter'"],
+      ])('rewrites %s before the template service sees it', (from, to) => {
+        const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+        const scoped = { __searchFilter: { text: 'web', value: 'web' } };
+
+        const val = createInstance({}).applyTemplateVariables(
+          { ...query, rawSql: `SELECT 1 WHERE ${from}` } as CHQuery,
+          scoped
+        );
+
+        expect(spyOnReplace).toHaveBeenCalledWith(`SELECT 1 WHERE ${to}`, {}, expect.any(Function));
+        expect(val.rawSql).toBe(`SELECT 1 WHERE ${to}`);
+        expect(val.searchFilter).toBe('web');
       });
 
       it('sends no searchFilter when nothing was typed', () => {

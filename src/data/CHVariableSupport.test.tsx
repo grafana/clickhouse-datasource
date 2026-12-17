@@ -423,7 +423,7 @@ describe('CHVariableSupport', () => {
         {
           refId: 'v',
           queryType: 'sql' as CHVariableQueryType,
-          rawSql: "SELECT n FROM t WHERE n LIKE '$__searchFilter%'",
+          rawSql: "SELECT n FROM t WHERE n LIKE '$__searchFilter'",
         },
       ],
       range: { from: new Date(), to: new Date() },
