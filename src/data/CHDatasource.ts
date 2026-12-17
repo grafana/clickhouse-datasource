@@ -106,11 +106,14 @@ import {
   labelsFieldName,
   mapGrafanaFormatToQueryType,
   transformQueryResponseWithTraceAndLogLinks,
+  withEscapedTraceId,
+  withEscapedTraceIdFilter,
 } from './utils';
 import { transformMetricHeatmapFrames } from './metricsHeatmap';
 import { transformMetricSeriesNames } from './metricsSeriesNames';
 import { CHVariableSupport } from './CHVariableSupport';
 import { createAnnotationSupport } from './CHAnnotationSupport';
+import { interpolateVariables } from './variableValues';
 
 interface ResolvedColumn {
   columnName: string;
@@ -530,6 +533,7 @@ export class Datasource
     ) {
       return undefined;
     }
+    query = { ...query, builderOptions: withEscapedTraceIdFilter(query.builderOptions) };
 
     const timeColumn =
       getColumnByHint(query.builderOptions, ColumnHint.FilterTime) ||
@@ -736,7 +740,7 @@ export class Datasource
   }
 
   applyTemplateVariables(query: CHQuery, scoped: ScopedVars, filters: AdHocVariableFilter[] = []): CHQuery {
-    query = this.retargetSpanLinkTrace(query);
+    query = withEscapedTraceId(this.retargetSpanLinkTrace(query));
 
     let rawQuery = query.rawSql || '';
     const templateSrv = getTemplateSrv();
@@ -1103,14 +1107,7 @@ export class Datasource
 
   private replace(value?: string, scopedVars?: ScopedVars) {
     if (value !== undefined) {
-      return getTemplateSrv().replace(value, scopedVars, this.format);
-    }
-    return value;
-  }
-
-  private format(value: any) {
-    if (Array.isArray(value)) {
-      return `'${value.join("','")}'`;
+      return interpolateVariables(getTemplateSrv(), value, scopedVars);
     }
     return value;
   }

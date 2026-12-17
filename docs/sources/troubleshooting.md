@@ -684,6 +684,19 @@ These issues can occur after upgrading the plugin version or the Grafana version
 3. For dashboard queries that fail to load, open the dashboard and re-save it. The plugin automatically migrates v3 query formats to v4 when the query editor loads.
 4. If individual panels still show errors, switch to the **SQL Editor** tab, verify the query, and re-save the panel.
 
+#### Queries with template variables fail or return different rows after an upgrade
+
+**Symptoms:** After a plugin upgrade, a query that uses a template variable fails with a ClickHouse syntax error at `\'`. A filter or a regular expression with a variable can also return different rows.
+
+**Cause:** The plugin escapes each variable value for a ClickHouse string literal. It changes `\` to `\\` and `'` to `\'`. Earlier plugin versions inserted the value with no change. A value with no `'` and no `\` gives the same query as before.
+
+**Solution:**
+
+1. If a variable inserts SQL text, change the reference to the `raw` format. For example, change `WHERE $filter` with the value `status = 'ok'` to `WHERE ${filter:raw}`.
+2. If you escaped a variable value by hand, remove the extra characters. For example, change `O''Brien` to `O'Brien`, or `\\bword\\b` to `\bword\b`.
+
+For more information, refer to [Variable syntax in queries](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#variable-syntax-in-queries).
+
 #### Log volume not showing in SQL editor
 
 **Symptoms:** The log volume histogram does not appear above log results when using the SQL editor in Explore. It works in the query builder.
