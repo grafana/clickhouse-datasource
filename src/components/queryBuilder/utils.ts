@@ -2,11 +2,8 @@ import {
   astVisitor,
   Expr,
   ExprBinary,
-  ExprBool,
   ExprCall,
-  ExprInteger,
   ExprList,
-  ExprNumeric,
   ExprRef,
   ExprString,
   ExprUnary,
@@ -197,13 +194,13 @@ function getFiltersFromAst(expr: Expr, timeField: string): Filter[] {
           i = getStringFilter(filters, i, e);
           break;
         case 'integer':
-          i = getIntFilter(filters, i, e);
+          i = getLiteralFilter(filters, i, e.value, 'int');
           break;
         case 'numeric':
-          i = getNumericFilter(filters, i, e);
+          i = getLiteralFilter(filters, i, e.value, 'float');
           break;
         case 'boolean':
-          i = getBooleanFilter(filters, i, e);
+          i = getLiteralFilter(filters, i, e.value, 'boolean');
           break;
         case 'unary':
           notFlag = getUnaryFilter(e, notFlag, i, filters);
@@ -279,6 +276,11 @@ function getCallFilter(e: ExprCall, timeField: string, filters: Filter[], i: num
     filters.splice(i, 1);
     return i;
   }
+  if (!val.startsWith('$__timefilter(') && !filters[i]?.key) {
+    // A call before the operator, such as `abs(price) > 1.5`, has no column to filter on. Reading it as
+    // the value would reverse the comparison, so the query is left to the SQL editor.
+    throw new Error(`The filter on ${val} is not supported in the query builder.`);
+  }
   if (val.startsWith('$__timefilter(')) {
     filters[i] = {
       ...filters[i],
@@ -318,32 +320,18 @@ function getStringFilter(filters: Filter[], i: number, e: ExprString): number {
   return i;
 }
 
-function getIntFilter(filters: Filter[], i: number, e: ExprInteger): number {
+// A literal either names the filter's column (a reversed comparison such as `1 = id`) or is its value.
+function getLiteralFilter(
+  filters: Filter[],
+  i: number,
+  value: number | boolean,
+  type: 'int' | 'float' | 'boolean'
+): number {
   if (!filters[i].key) {
-    filters[i] = { ...filters[i], key: e.value.toString() } as Filter;
+    filters[i] = { ...filters[i], key: String(value) } as Filter;
     return i;
   }
-  filters[i] = { ...filters[i], value: e.value, type: 'int' } as Filter;
-  i++;
-  return i;
-}
-
-function getNumericFilter(filters: Filter[], i: number, e: ExprNumeric): number {
-  if (!filters[i].key) {
-    filters[i] = { ...filters[i], key: e.value.toString() } as Filter;
-    return i;
-  }
-  filters[i] = { ...filters[i], value: e.value, type: 'float' } as Filter;
-  i++;
-  return i;
-}
-
-function getBooleanFilter(filters: Filter[], i: number, e: ExprBool): number {
-  if (!filters[i].key) {
-    filters[i] = { ...filters[i], key: String(e.value) } as Filter;
-    return i;
-  }
-  filters[i] = { ...filters[i], value: e.value, type: 'boolean' } as Filter;
+  filters[i] = { ...filters[i], value, type } as Filter;
   i++;
   return i;
 }
