@@ -356,10 +356,17 @@ function selectCallFunc(s: SelectedColumn): [AggregateColumn | string, string | 
     }
     return x.name;
   });
+  const functionName = s.expr.function.name.toLowerCase();
+  const isAggregate = Object.values(AggregateType).includes(functionName as AggregateType);
+  // The builder can only read back aggregates and the time bucket macros it generates. Any other function
+  // would be rewritten into a plain column named after its first argument.
+  if (!isAggregate && functionName !== '$__timeinterval' && functionName !== '$__timeinterval_ms') {
+    throw new Error(`The query selects ${s.expr.function.name}(), which the query builder cannot represent.`);
+  }
   if (fields.length > 1) {
     return ['', undefined];
   }
-  if (Object.values(AggregateType).includes(s.expr.function.name.toLowerCase() as AggregateType)) {
+  if (isAggregate) {
     return [
       {
         aggregateType: s.expr.function.name as AggregateType,
