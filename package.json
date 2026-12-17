@@ -45,7 +45,7 @@
     "@types/jest": "30.0.0",
     "@types/lodash": "4.17.28",
     "@types/node": "24.19.5",
-    "@types/react": "18.3.32",
+    "@types/react": "18.3.33",
     "@types/react-dom": "18.3.7",
     "@types/webpack-livereload-plugin": "2.3.6",
     "@typescript-eslint/eslint-plugin": "8.73.0",
