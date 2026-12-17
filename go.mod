@@ -10,7 +10,7 @@ require (
 	github.com/grafana/grafana-plugin-sdk-go v0.303.3
 	github.com/grafana/macropro v1.3.0
 	github.com/grafana/sqlds/v5 v5.7.0
-	github.com/moby/moby/api v1.57.0
+	github.com/moby/moby/api v1.57.1
 	github.com/paulmach/orb v0.14.0
 	github.com/shopspring/decimal v1.6.0
 	github.com/stretchr/testify v1.12.1
