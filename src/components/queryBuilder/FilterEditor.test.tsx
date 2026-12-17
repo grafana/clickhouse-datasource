@@ -11,8 +11,10 @@ import {
   FilterOperator,
   MultiFilter,
   NumberFilter,
+  QueryBuilderOptions,
   StringFilter,
 } from 'types/queryBuilder';
+import { getFilters } from 'data/sqlGenerator';
 import { mockDatasource } from '__mocks__/datasource';
 
 describe('FilterEditor', () => {
@@ -503,6 +505,44 @@ describe('FilterEditor', () => {
       expect(onFilterChange).toHaveBeenCalledWith(0, expectedFilter);
     });
 
+    it('should store a today() comparison when the user picks a date column, and generate SQL ClickHouse can parse', async () => {
+      const onFilterChange = jest.fn();
+      const result = render(
+        <FilterEditor
+          allColumns={[{ name: 'created', type: 'DateTime64(3)', picklistValues: [] }]}
+          filter={{
+            key: 'foo',
+            type: 'string',
+            operator: FilterOperator.IsNotNull,
+            condition: 'AND',
+            filterType: 'custom',
+          }}
+          index={0}
+          onFilterChange={onFilterChange}
+          removeFilter={() => {}}
+          datasource={mockDatasource}
+          database=""
+          table=""
+        />
+      );
+
+      await userEvent.type(result.getAllByRole('combobox')[0], 'created');
+      await userEvent.keyboard('{ArrowDown}{Enter}');
+
+      const expectedFilter: Filter = {
+        key: 'created',
+        type: 'DateTime64(3)',
+        operator: FilterOperator.Equals,
+        condition: 'AND',
+        filterType: 'custom',
+        value: 'today()',
+      };
+      expect(onFilterChange).toHaveBeenCalledWith(0, expectedFilter);
+
+      // Round trip: the stored filter renders as a date expression, not the string 'TODAY'.
+      const stored = onFilterChange.mock.calls[0][1];
+      expect(getFilters({ filters: [stored] } as QueryBuilderOptions)).toEqual('( created = today() )');
+    });
     it('should render key input for map type', async () => {
       const onFilterChange = jest.fn();
       const result = render(
