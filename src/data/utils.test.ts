@@ -20,6 +20,7 @@ import {
   transformQueryResponseWithTraceAndLogLinks,
   transformTraceTagFields,
   tryApplyColumnHints,
+  withEscapedTraceId,
 } from './utils';
 import { newMockDatasource } from '__mocks__/datasource';
 import {
@@ -35,8 +36,9 @@ import {
 import { CHBuilderQuery, CHQuery, EditorType } from 'types/sql';
 import { Datasource } from './CHDatasource';
 import otel from 'otel';
+import { generateSql } from './sqlGenerator';
 
-const mockTemplateSrv = { replace: jest.fn((value: string) => value) };
+const mockTemplateSrv = { replace: jest.fn((value: string) => value), getVariables: jest.fn(() => []) };
 jest.mock('@grafana/runtime', () => ({
   ...(jest.requireActual('@grafana/runtime') as object),
   getTemplateSrv: () => mockTemplateSrv,
@@ -1113,6 +1115,147 @@ describe('transformQueryResponseWithTraceAndLogLinks', () => {
     const links = out?.data[0]?.fields[0]?.config?.links;
     expect(links?.find((link: any) => link.title === 'View trace')).toBeDefined();
     expect(links?.find((link: any) => link.title === 'View logs')).toBeUndefined();
+  });
+
+  describe('trace ID cell values with apostrophes and backslashes', () => {
+    // Grafana puts the cell value into every string of the link query when the link is clicked.
+    const clickLink = (query: CHBuilderQuery, cellValue: string): CHBuilderQuery =>
+      JSON.parse(JSON.stringify(query), (_key, value) =>
+        typeof value === 'string' ? value.replaceAll('${__value.raw}', cellValue) : value
+      );
+
+    const getLinkQuery = async (
+      title: 'View trace' | 'View logs',
+      sourceQueryType: QueryType,
+      hasTraceTimestampTable: boolean
+    ): Promise<[Datasource, CHBuilderQuery]> => {
+      const datasource = newMockDatasource();
+      configureOtelLogs(datasource);
+      configureOtelTraces(datasource);
+      jest.spyOn(datasource, 'getColumnsCached').mockResolvedValue([]);
+      jest.spyOn(datasource, 'hasTraceTimestampTable').mockResolvedValue(hasTraceTimestampTable);
+      const [request, response] = buildTestRequestResponse({
+        database: 'otel',
+        table: sourceQueryType === QueryType.Logs ? 'otel_logs' : 'otel_traces',
+        queryType: sourceQueryType,
+        columns: [
+          { name: 'TraceId', hint: ColumnHint.TraceId },
+          { name: 'Timestamp', type: 'DateTime64(9)', hint: ColumnHint.Time },
+        ],
+      });
+      const out = await transformQueryResponseWithTraceAndLogLinks(datasource, request, response);
+      const link = out.data[0].fields[0].config.links.find((l: any) => l.title === title);
+      return [datasource, link.internal.query];
+    };
+
+    const cases = [
+      { title: 'View trace', source: QueryType.Traces, timestampTable: false },
+      { title: 'View trace', source: QueryType.Traces, timestampTable: true },
+      { title: 'View trace', source: QueryType.Logs, timestampTable: false },
+      { title: 'View logs', source: QueryType.Traces, timestampTable: false },
+      { title: 'View logs', source: QueryType.Logs, timestampTable: false },
+    ] as const;
+
+    it.each(cases)(
+      '$title from a $source query finds a trace ID with an apostrophe (timestamp table: $timestampTable)',
+      async ({ title, source, timestampTable }) => {
+        const [datasource, linkQuery] = await getLinkQuery(title, source, timestampTable);
+        const clicked = clickLink(linkQuery, "O'Brien");
+        const fromEditor = { ...clicked, rawSql: generateSql(clicked.builderOptions) };
+
+        for (const query of [clicked, fromEditor]) {
+          const sql = datasource.applyTemplateVariables(query, {}).rawSql;
+          expect(sql).toContain("'O\\'Brien'");
+          expect(sql).not.toContain("'O'Brien'");
+        }
+      }
+    );
+
+    it.each(cases)(
+      '$title from a $source query finds a trace ID with backslashes (timestamp table: $timestampTable)',
+      async ({ title, source, timestampTable }) => {
+        const [datasource, linkQuery] = await getLinkQuery(title, source, timestampTable);
+        const clicked = clickLink(linkQuery, 'C:\\temp\\');
+
+        expect(datasource.applyTemplateVariables(clicked, {}).rawSql).toContain("'C:\\\\temp\\\\'");
+      }
+    );
+
+    it.each(cases)(
+      '$title from a $source query runs the link SQL unchanged for a hex trace ID (timestamp table: $timestampTable)',
+      async ({ title, source, timestampTable }) => {
+        const [datasource, linkQuery] = await getLinkQuery(title, source, timestampTable);
+        const clicked = clickLink(linkQuery, '4ea6a6e0d0525ed05ecc350d3cdd66b6');
+
+        expect(datasource.applyTemplateVariables(clicked, {}).rawSql).toBe(clicked.rawSql);
+      }
+    );
+
+    const volumeSql = (datasource: Datasource, query: CHBuilderQuery): string | undefined => {
+      const [request] = buildTestRequestResponse({});
+      return datasource.getSupplementaryLogsVolumeQuery(request, query)?.rawSql;
+    };
+
+    it.each([QueryType.Traces, QueryType.Logs])(
+      'View logs from a %s query gives a logs volume query that finds a trace ID with an apostrophe',
+      async (source) => {
+        const [datasource, linkQuery] = await getLinkQuery('View logs', source, false);
+        const sql = volumeSql(datasource, clickLink(linkQuery, "O'Brien"));
+
+        expect(sql).toContain("'O\\'Brien'");
+        expect(sql).not.toContain("O'Brien");
+      }
+    );
+
+    it.each([QueryType.Traces, QueryType.Logs])(
+      'View logs from a %s query gives the same logs volume SQL as before for a hex trace ID',
+      async (source) => {
+        const [datasource, linkQuery] = await getLinkQuery('View logs', source, false);
+        const clicked = clickLink(linkQuery, '4ea6a6e0d0525ed05ecc350d3cdd66b6');
+        const { traceId, ...metaWithoutTraceId } = clicked.builderOptions.meta ?? {};
+        const withoutCarriedTraceId = {
+          ...clicked,
+          builderOptions: { ...clicked.builderOptions, meta: metaWithoutTraceId },
+        };
+
+        expect(traceId).toBe('4ea6a6e0d0525ed05ecc350d3cdd66b6');
+        expect(volumeSql(datasource, clicked)).toContain("'4ea6a6e0d0525ed05ecc350d3cdd66b6'");
+        expect(volumeSql(datasource, clicked)).toBe(volumeSql(datasource, withoutCarriedTraceId));
+      }
+    );
+
+    const savedQuery = (options: Partial<QueryBuilderOptions>): CHBuilderQuery => ({
+      refId: 'A',
+      pluginVersion: '',
+      editorType: EditorType.Builder,
+      rawSql: 'SELECT 1 AS saved',
+      builderOptions: { database: 'otel', table: 'otel_traces', queryType: QueryType.Traces, ...options },
+    });
+
+    it.each([
+      ['a trace ID query with a plain trace ID', { meta: { isTraceIdMode: true, traceId: 'abcdefg' } }],
+      ['a trace ID query with a variable trace ID', { meta: { isTraceIdMode: true, traceId: '$traceId' } }],
+      [
+        'a logs query with a quoted trace ID filter of its own',
+        {
+          queryType: QueryType.Logs,
+          filters: [
+            {
+              type: 'string',
+              operator: FilterOperator.Equals,
+              filterType: 'custom',
+              key: 'TraceId',
+              hint: ColumnHint.TraceId,
+              condition: 'AND',
+              value: "'abc'",
+            },
+          ],
+        },
+      ],
+    ] as Array<[string, Partial<QueryBuilderOptions>]>)('keeps the saved SQL of %s', (_name, options) => {
+      const query = savedQuery(options);
+      expect(withEscapedTraceId(query)).toBe(query);
+    });
   });
 });
 
