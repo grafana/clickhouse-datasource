@@ -283,7 +283,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
   const hasTraceIdFilter = options.meta?.isTraceIdMode && options.meta?.traceId;
   const applyTraceIdOptimization = hasTraceTimestampTable && hasTraceIdFilter && traceStartTime !== undefined;
   if (applyTraceIdOptimization) {
-    const traceIdValue = options.meta!.traceId;
+    const traceIdValue = options.meta!.traceId!;
     const suffix = options.meta?.traceTimestampTableSuffix || otel.traceTimestampTableSuffix;
     const timestampTable = getTableIdentifier(database, table + suffix);
     // The WITH aliases are prefixed so they cannot collide with physical columns
@@ -291,7 +291,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     // `trace_id` column, turning `WHERE traceID = trace_id` into a tautology
     // that returns every span in the time window.
     queryParts.push('WITH');
-    queryParts.push(`'${traceIdValue}' as __gf_trace_id,`);
+    queryParts.push(`'${escapeCHStringLiteral(traceIdValue)}' as __gf_trace_id,`);
     queryParts.push(`(SELECT min(Start) FROM ${timestampTable} WHERE TraceId = __gf_trace_id) as __gf_trace_start,`);
     queryParts.push(`(SELECT max(End) + 1 FROM ${timestampTable} WHERE TraceId = __gf_trace_id) as __gf_trace_end`);
   }
@@ -314,8 +314,8 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     queryParts.push('AND');
     queryParts.push(`${escapeIdentifier(traceStartTime.name)} <= __gf_trace_end`);
   } else if (hasTraceIdFilter) {
-    const traceId = options.meta!.traceId;
-    queryParts.push(`traceID = '${traceId}'`);
+    const traceId = options.meta!.traceId!;
+    queryParts.push(`traceID = '${escapeCHStringLiteral(traceId)}'`);
   }
 
   if (filterParts) {
