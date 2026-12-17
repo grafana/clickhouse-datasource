@@ -81,7 +81,7 @@ func searchFilter(value string) macropro.MacroFunc[struct{}] {
 // rawSQL sits inside a single-quoted string literal. The expansion is escaped
 // for that context only: written outside quotes, the typed text would land in
 // the query as SQL. Occurrences inside comments are ignored, because they are
-// stripped before expansion. Double quotes, backticks and heredocs ($$...$$)
+// stripped before expansion. Double quotes, backticks and dollar-quoted strings ($$...$$)
 // are rejected too, since the escaping above is not valid inside them.
 func checkSearchFilterQuoting(rawSQL string) error {
 	if !strings.Contains(rawSQL, searchFilterMacro) {

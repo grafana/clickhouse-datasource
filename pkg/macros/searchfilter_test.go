@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// cspell:ignore xffb
 func TestEscapeStringLiteral(t *testing.T) {
 	tests := []struct {
 		name string
@@ -28,7 +29,7 @@ func TestEscapeStringLiteral(t *testing.T) {
 		{name: "NUL", in: "a\x00b", want: `a\0b`},
 		{name: "other control characters", in: "\x01\x1f\x7f", want: `\x01\x1F\x7F`},
 		{name: "invalid UTF-8", in: "a\xffb", want: `a\xFFb`},
-		{name: "multibyte text is kept", in: "café 日本", want: "café 日本"},
+		{name: "multi-byte text is kept", in: "café 日本", want: "café 日本"},
 		{name: "LIKE wildcards are left alone", in: "50%_", want: "50%_"},
 		{name: "macro text is just text", in: "$__timeFilter(x)", want: "$__timeFilter(x)"},
 	}
