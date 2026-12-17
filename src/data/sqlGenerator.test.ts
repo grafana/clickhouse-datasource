@@ -1809,8 +1809,107 @@ describe('column names that need quoting outside the column list', () => {
     '`Service Name`',
     'toStartOfHour(Timestamp) as hour',
     'plain_name',
+    'bytes / 1024',
+    'a + b',
+    'a - b',
+    'a * 2 + b',
+    'a, b',
+    'DISTINCT user',
   ])('leaves %s as written', (name) => {
     const options: QueryBuilderOptions = { ...table, orderBy: [{ name, dir: OrderByDirection.DESC }] };
     expect(generateSql(options)).toContain(`ORDER BY ${name} DESC`);
+  });
+  it.each(['bytes / 1024', 'a + b'])(
+    'does not quote the typed expression %s in GROUP BY or the time series SELECT',
+    (g) => {
+      const trend: QueryBuilderOptions = {
+        database: 'db',
+        table: 'events',
+        queryType: QueryType.TimeSeries,
+        mode: BuilderMode.Trend,
+        columns: [{ name: 'Timestamp', type: 'DateTime', hint: ColumnHint.Time }],
+        aggregates: [{ aggregateType: AggregateType.Count, column: 'id', alias: 'total' }],
+        groupBy: [g],
+      };
+      const sql = generateSql(trend);
+      expect(sql).toContain(`"time", ${g}, count(id) as total`);
+      expect(sql).toContain(`GROUP BY ${g}, time`);
+      expect(generateSql({ ...table, groupBy: [g] })).toContain(`GROUP BY ${g}`);
+    }
+  );
+
+  it('quotes a name with a space and a hyphen the same way the column list does', () => {
+    const options: QueryBuilderOptions = {
+      ...table,
+      columns: [{ name: 'Req-Name x' }],
+      groupBy: ['Req-Name x'],
+      orderBy: [{ name: 'Req-Name x', dir: OrderByDirection.ASC }],
+    };
+    expect(generateSql(options)).toBe(
+      `SELECT "Req-Name x", count(id) as total FROM "db"."events" WHERE ( "Service Name" = 'cart' ) GROUP BY "Req-Name x" ORDER BY "Req-Name x" ASC`
+    );
+  });
+
+  it('writes a selected Map access the same way in SELECT and GROUP BY', () => {
+    const options: QueryBuilderOptions = {
+      ...table,
+      columns: [{ name: "Attributes['a b']" }],
+      groupBy: ["Attributes['a b']"],
+      orderBy: [],
+      filters: [],
+    };
+    expect(generateSql(options)).toBe(
+      `SELECT Attributes['a b'], count(id) as total FROM "db"."events" GROUP BY Attributes['a b']`
+    );
+  });
+
+  it.each([
+    ['my total', 'my_total'],
+    ['a-b', '"a-b"'],
+  ])('orders by the aggregate alias %s as it is selected (%s)', (alias, written) => {
+    const options: QueryBuilderOptions = {
+      ...table,
+      filters: [],
+      aggregates: [{ aggregateType: AggregateType.Count, column: 'id', alias }],
+      orderBy: [{ name: alias, dir: OrderByDirection.DESC }],
+    };
+    expect(generateSql(options)).toBe(
+      `SELECT "Service Name", count(id) as ${written} FROM "db"."events" GROUP BY "Service Name" ORDER BY ${written} DESC`
+    );
+  });
+
+  it('orders by an aggregate without an alias using the quoted column', () => {
+    const options: QueryBuilderOptions = {
+      ...table,
+      filters: [],
+      aggregates: [{ aggregateType: AggregateType.Sum, column: 'Request Bytes' }],
+      orderBy: [{ name: 'sum(Request Bytes)', dir: OrderByDirection.DESC }],
+    };
+    expect(generateSql(options)).toBe(
+      `SELECT "Service Name", sum("Request Bytes") FROM "db"."events" GROUP BY "Service Name" ORDER BY sum("Request Bytes") DESC`
+    );
+  });
+
+  it.each([
+    ['table', QueryType.Table, BuilderMode.Aggregate],
+    ['time series', QueryType.TimeSeries, BuilderMode.Trend],
+  ])('quotes the column of an aggregate in a %s query', (_n, queryType, mode) => {
+    const options: QueryBuilderOptions = {
+      database: 'db',
+      table: 'events',
+      queryType,
+      mode,
+      columns: [{ name: 'Timestamp', type: 'DateTime', hint: ColumnHint.Time }],
+      aggregates: [
+        { aggregateType: AggregateType.Sum, column: 'Request Bytes', alias: 'total' },
+        { aggregateType: AggregateType.Count, column: '*' },
+        { aggregateType: AggregateType.Max, column: 'toFloat64(a b)' },
+      ],
+      groupBy: [],
+    };
+    const sql = generateSql(options);
+    expect(sql).toContain('sum("Request Bytes") as total');
+    expect(sql).toContain('count(*)');
+    expect(sql).toContain('max(toFloat64(a b))');
   });
 });
