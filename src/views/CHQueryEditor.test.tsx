@@ -9,6 +9,7 @@ import { ColumnHint, FilterOperator, QueryType } from 'types/queryBuilder';
 import { pluginVersion } from 'utils/version';
 import { selectors } from 'selectors';
 import { CoreApp } from '@grafana/data';
+import { config } from '@grafana/runtime';
 
 jest.mock('@grafana/ui', () => ({
   ...jest.requireActual<typeof ui>('@grafana/ui'),
@@ -22,6 +23,12 @@ jest.mock('@grafana/ui', () => ({
     };
     return <div data-testid="code-editor">{`${value}`}</div>;
   },
+}));
+
+jest.mock('@grafana/assistant', () => ({
+  QueryWithAssistantButton: ({ app, currentQuery }: { app?: string; currentQuery: { refId: string } }) => (
+    <button>{`Query with Assistant ${app} ${currentQuery.refId}`}</button>
+  ),
 }));
 
 describe('Query Editor', () => {
@@ -917,6 +924,50 @@ describe('Query Editor', () => {
       expect(propagated.builderOptions?.meta?.traceId).toEqual(userTraceId);
       expect(propagated.rawSql).toContain(userTraceId);
       expect(propagated.rawSql).not.toContain(linkedTraceId);
+    });
+  });
+
+  describe('query with assistant button', () => {
+    const sqlQuery: CHQuery = { pluginVersion: '', rawSql: 'SELECT 1', refId: 'A', editorType: EditorType.SQL };
+    const builderQuery: CHQuery = {
+      ...sqlQuery,
+      editorType: EditorType.Builder,
+      builderOptions: { database: '', table: '', queryType: QueryType.Table },
+    };
+    const renderEditor = (app: CoreApp, query: CHQuery = sqlQuery) =>
+      render(
+        <CHQueryEditor
+          query={query}
+          onChange={jest.fn()}
+          onRunQuery={jest.fn()}
+          datasource={mockDatasource}
+          app={app}
+        />
+      );
+
+    afterEach(() => {
+      config.featureToggles.queryWithAssistant = undefined;
+    });
+
+    it.each([
+      ['SQL', sqlQuery],
+      ['builder', builderQuery],
+    ])('renders in Explore with the toggle on, in the %s editor', (_label, query) => {
+      config.featureToggles.queryWithAssistant = true;
+      renderEditor(CoreApp.Explore, query);
+      expect(screen.getByRole('button', { name: 'Query with Assistant explore A' })).toBeInTheDocument();
+    });
+
+    it('is hidden with the toggle off', () => {
+      config.featureToggles.queryWithAssistant = false;
+      renderEditor(CoreApp.Explore);
+      expect(screen.queryByRole('button', { name: /Query with Assistant/ })).not.toBeInTheDocument();
+    });
+
+    it('is hidden in alerting', () => {
+      config.featureToggles.queryWithAssistant = true;
+      renderEditor(CoreApp.UnifiedAlerting);
+      expect(screen.queryByRole('button', { name: /Query with Assistant/ })).not.toBeInTheDocument();
     });
   });
 });
