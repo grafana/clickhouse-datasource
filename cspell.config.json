@@ -12,7 +12,8 @@
     "test-results/**",
     "e2e-results/**",
     "test_summary.json",
-    "playwright-report/**"
+    "playwright-report/**",
+    "pkg/macros/testdata/macros.md"
   ],
   "words": [
     "k8sattributes",
@@ -131,6 +132,7 @@
     "supress",
     "templating",
     "testcontainers",
+    "testdata",
     "testid",
     "timefilter",
     "timeframe",
