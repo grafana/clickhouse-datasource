@@ -31,6 +31,7 @@ The plugin classifies connection and configuration errors into categories and pr
 | `[timeout]` | The connection or query exceeded the configured timeout.                                     |
 | `[config]`  | A data source setting is missing or invalid (empty host, bad port, invalid JSON).            |
 | `[server]`  | ClickHouse returned a server-side error (`DB::Exception`, HTTP 5xx).                         |
+| `[table]`   | The database or table that a Single source data source reads doesn't exist, found by **Save & test** (`UNKNOWN_DATABASE`, `UNKNOWN_TABLE`). |
 | `[unknown]` | The error does not match a known pattern.                                                    |
 
 For authentication errors, the plugin appends an additional hint after the error message:
@@ -438,6 +439,23 @@ These errors relate to the ad hoc filter variable type, which injects filters in
 2. If the query combines `SELECT` statements or reads from a table function, change it to read from one table.
 3. Explicitly specify the table in the ad hoc filter configuration variable.
 
+#### An ad hoc filter isn't applied to a panel
+
+**Symptoms:**
+
+- A panel shows data that an ad hoc filter is meant to remove. An info icon in the panel header says that the filter isn't applied there.
+- A panel fails with an "Unknown expression or function identifier" error for the filter key, for example `level`. This often happens after **Filter for value** in a logs panel.
+
+**Cause:** The plugin adds ad hoc filters as a filter on the table each query reads. It leaves a filter out of a query whose table doesn't have the filter's column. A `SELECT` alias, such as `level` for `SeverityText AS level`, isn't a column of the table, so the plugin leaves it out too.
+
+When the plugin can't read a table's columns with `DESC TABLE`, it applies every filter. ClickHouse then rejects a filter on a missing column with the error above.
+
+**Solution:**
+
+1. Filter on a column of the table, for example `SeverityText` instead of `level`.
+2. Check that the data source user can run `DESC TABLE` on the table the panel reads.
+3. With **Hide table name in ad hoc filters** off, use a table-qualified key (`table.column`) so the filter applies only to the table it names. Refer to [How ad hoc filters apply to each query](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#how-ad-hoc-filters-apply-to-each-query).
+
 #### Ad hoc filters produce incorrect or missing results
 
 **Symptoms:**
@@ -665,6 +683,19 @@ These issues can occur after upgrading the plugin version or the Grafana version
    - `timeout` → `dialTimeout`
 3. For dashboard queries that fail to load, open the dashboard and re-save it. The plugin automatically migrates v3 query formats to v4 when the query editor loads.
 4. If individual panels still show errors, switch to the **SQL Editor** tab, verify the query, and re-save the panel.
+
+#### Queries with template variables fail or return different rows after an upgrade
+
+**Symptoms:** After a plugin upgrade, a query that uses a template variable fails with a ClickHouse syntax error at `\'`. A filter or a regular expression with a variable can also return different rows.
+
+**Cause:** The plugin escapes each variable value for a ClickHouse string literal. It changes `\` to `\\` and `'` to `\'`. Earlier plugin versions inserted the value with no change. A value with no `'` and no `\` gives the same query as before.
+
+**Solution:**
+
+1. If a variable inserts SQL text, change the reference to the `raw` format. For example, change `WHERE $filter` with the value `status = 'ok'` to `WHERE ${filter:raw}`.
+2. If you escaped a variable value by hand, remove the extra characters. For example, change `O''Brien` to `O'Brien`, or `\\bword\\b` to `\bword\b`.
+
+For more information, refer to [Variable syntax in queries](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/#variable-syntax-in-queries).
 
 #### Log volume not showing in SQL editor
 

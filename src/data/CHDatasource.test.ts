@@ -8,6 +8,8 @@ import {
   Field,
   FieldType,
   LoadingState,
+  QueryResultMetaNotice,
+  ScopedVars,
   SupplementaryQueryType,
   TimeRange,
   toDataFrame,
@@ -23,6 +25,8 @@ import {
   ColumnHint,
   Filter,
   FilterOperator,
+  MetricFunction,
+  MetricSeriesAggregation,
   MetricType,
   OrderByDirection,
   QueryBuilderOptions,
@@ -33,6 +37,7 @@ import { CHBuilderQuery, CHQuery, CHSqlQuery, EditorType } from 'types/sql';
 import { AdHocFilter } from './adHocFilter';
 import { Datasource } from './CHDatasource';
 import * as logs from './logs';
+import { generateSql } from './sqlGenerator';
 
 jest.mock('./logs', () => ({
   // Default to a plausible clause: the generator dereferences it, so a bare jest.fn()
@@ -299,7 +304,10 @@ describe('ClickHouseDatasource', () => {
       const sqlWithAdHocFilters = `SELECT * FROM test_db.test_table settings additional_table_filters={'test_db.test_table' : ' column = \\'value\\' '}`;
 
       // Mock the template variable resolution
-      const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => resolvedSql);
+      // The dashboard has no clickhouse_adhoc_query variable, so it stays unresolved.
+      const spyOnReplace = jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? x : resolvedSql));
       const spyOnGetVars = jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
 
       // Setup ad-hoc filters
@@ -349,7 +357,10 @@ describe('ClickHouseDatasource', () => {
       const sqlWithAdHocFilters = `SELECT * FROM test_db.test_table settings additional_table_filters={'test_db.test_table' : ' column = \\'value\\' '}`;
 
       // Mock the template variable resolution
-      const spyOnReplace = jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => resolvedSql);
+      // The dashboard has no clickhouse_adhoc_query variable, so it stays unresolved.
+      const spyOnReplace = jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? x : resolvedSql));
       const spyOnGetVars = jest
         .spyOn(templateSrvMock, 'getVariables')
         .mockImplementation(() => [{ name: 'clickhouse_adhoc_use_json' }]);
@@ -580,6 +591,247 @@ describe('ClickHouseDatasource', () => {
       expect(macro.rawSql).toEqual(
         "SELECT * FROM logs_view settings additional_table_filters={'otel_logs': ' __otel_materialized_k8s.cluster.name = \\'prod\\' '}"
       );
+    });
+
+    it('reads a key from a query source as a column name, dots included (#2399)', async () => {
+      jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? 'SELECT "http.status", level FROM logs' : x));
+      jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+
+      const ds = createInstance({});
+      ds.settings.jsonData.hideTableNameInAdhocFilters = false;
+      const filters = [{ key: 'http.status', operator: '=', value: '500' }];
+
+      const automatic = ds.applyTemplateVariables(
+        { rawSql: 'SELECT * FROM logs', editorType: EditorType.SQL } as CHQuery,
+        {},
+        filters
+      );
+      expect(automatic.rawSql).toEqual(
+        "SELECT * FROM logs\nsettings additional_table_filters={'logs' : ' http.status = \\'500\\' '}"
+      );
+
+      const macro = ds.applyTemplateVariables(
+        { rawSql: "SELECT * FROM logs_view settings $__adHocFilters('logs')", editorType: EditorType.SQL } as CHQuery,
+        {},
+        filters
+      );
+      expect(macro.rawSql).toEqual(
+        "SELECT * FROM logs_view settings additional_table_filters={'logs': ' http.status = \\'500\\' '}"
+      );
+    });
+
+    it('still reads a key as table.column when the query source uses $__adhoc_column', async () => {
+      jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) => (x === '$clickhouse_adhoc_query' ? 'SELECT DISTINCT $__adhoc_column FROM logs' : x));
+      jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+
+      const ds = createInstance({});
+      ds.settings.jsonData.hideTableNameInAdhocFilters = false;
+      const result = ds.applyTemplateVariables(
+        { rawSql: 'SELECT * FROM logs', editorType: EditorType.SQL } as CHQuery,
+        {},
+        [{ key: 'logs.level', operator: '=', value: 'error' }]
+      );
+
+      expect(result.rawSql).toEqual(
+        "SELECT * FROM logs\nsettings additional_table_filters={'logs' : ' level = \\'error\\' '}"
+      );
+    });
+
+    describe('variable values with apostrophes and backslashes', () => {
+      // Grafana's variable syntax, its field paths, and its raw, csv, sqlstring and singlequote formats.
+      const variableSyntax = /\$(\w+)|\[\[(\w+?)(?::(\w+))?\]\]|\${(\w+)(?:\.([^:^}]+))?(?::([^}]+))?}/g;
+      const grafanaFormats: Record<string, (value: unknown) => string> = {
+        raw: (value) => String(value),
+        csv: (value) => [value].flat().join(','),
+        sqlstring: (value) =>
+          [value]
+            .flat()
+            .map((v) => `'${String(v).replace(/'|"/g, (c) => (c === "'" ? "''" : '\\"'))}'`)
+            .join(','),
+        singlequote: (value) =>
+          [value]
+            .flat()
+            .map((v) => `'${String(v).replace(/'/g, "\\'")}'`)
+            .join(','),
+      };
+      const variables: Record<string, unknown> = {
+        name: "O'Brien",
+        names: ["O'Brien", 'Smith'],
+        path: 'C:\\temp\\',
+        trailing: 'a value that ends with a backslash\\',
+        plain: 'Smith',
+        plains: ['Smith', 'Jones'],
+        quoted: 'say "hi"',
+        percent: '50%',
+        count: 50,
+        ref: '$other',
+        other: 'Smith',
+      };
+      const person: ScopedVars = {
+        person: { text: '', value: { name: "O'Brien", path: 'C:\\temp\\', plain: 'Smith', ref: '$other' } },
+      };
+      const fieldValue = (value: unknown, key: string): unknown =>
+        typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+      const grafanaReplace = (text: string, scoped?: ScopedVars, format?: string | ((value: unknown) => unknown)) =>
+        text.replace(variableSyntax, (match, v1, v2, f2, v3, fieldPath, f3) => {
+          const name = v1 || v2 || v3;
+          const variable = scoped?.[name]?.value ?? variables[name];
+          const value = fieldPath ? fieldPath.split('.').reduce(fieldValue, variable) : variable;
+          if (value === undefined) {
+            return match;
+          }
+          const fmt = f2 || f3 || format;
+          if (typeof fmt === 'function') {
+            return String(fmt(value));
+          }
+          return fmt ? grafanaFormats[fmt](value) : String(value);
+        });
+
+      beforeEach(() => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation(grafanaReplace);
+        jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+      });
+
+      const interpolate = (rawSql: string, scoped: ScopedVars = {}) =>
+        createInstance({}).applyTemplateVariables({ rawSql, editorType: EditorType.SQL } as CHQuery, scoped).rawSql;
+
+      it.each([
+        ["s = '$name'", "s = 'O\\'Brien'"],
+        ["s = '${name}'", "s = 'O\\'Brien'"],
+        ["s = '[[name]]'", "s = 'O\\'Brien'"],
+        ["s = 'about $name'", "s = 'about O\\'Brien'"],
+        ['s IN ($names)', "s IN ('O\\'Brien','Smith')"],
+        ['s = ${name:sqlstring}', "s = 'O\\'Brien'"],
+        ['s = ${name:singlequote}', "s = 'O\\'Brien'"],
+        ['s IN (${names:sqlstring})', "s IN ('O\\'Brien','Smith')"],
+        ['s IN (${names:singlequote})', "s IN ('O\\'Brien','Smith')"],
+        ['s = [[name:sqlstring]]', "s = 'O\\'Brien'"],
+        ['s = [[name:singlequote]]', "s = 'O\\'Brien'"],
+        ['s IN ([[names:sqlstring]])', "s IN ('O\\'Brien','Smith')"],
+        ['s IN ([[names:singlequote]])', "s IN ('O\\'Brien','Smith')"],
+        ["p = '$path'", "p = 'C:\\\\temp\\\\'"],
+        ['p = ${path:sqlstring}', "p = 'C:\\\\temp\\\\'"],
+        ['p = ${path:singlequote}', "p = 'C:\\\\temp\\\\'"],
+        ['p = [[path:sqlstring]]', "p = 'C:\\\\temp\\\\'"],
+        ['p = [[path:singlequote]]', "p = 'C:\\\\temp\\\\'"],
+        ["p = '$trailing'", "p = 'a value that ends with a backslash\\\\'"],
+        ['p = ${trailing:sqlstring}', "p = 'a value that ends with a backslash\\\\'"],
+        ['s = ${name:raw}', "s = O'Brien"],
+        ['s = [[name:raw]]', "s = O'Brien"],
+        ['p = ${path:raw}', 'p = C:\\temp\\'],
+        ['s IN (${names:csv})', "s IN (O'Brien,Smith)"],
+        ['s IN ([[names:csv]])', "s IN (O'Brien,Smith)"],
+      ])('keeps the text of the value in %s', (rawSql, expected) => {
+        expect(interpolate(rawSql)).toBe(expected);
+      });
+
+      it.each([
+        ['s = ${person.name:sqlstring}', "s = 'O\\'Brien'"],
+        ['s = ${person.name:singlequote}', "s = 'O\\'Brien'"],
+        ['p = ${person.path:sqlstring}', "p = 'C:\\\\temp\\\\'"],
+        ['p = ${person.path:singlequote}', "p = 'C:\\\\temp\\\\'"],
+        ['s = ${person.name:raw}', "s = O'Brien"],
+        ['s = ${person.plain:sqlstring}', "s = 'Smith'"],
+        ['s = ${person.plain:singlequote}', "s = 'Smith'"],
+        ['s = ${person.missing:sqlstring}', 's = ${person.missing:sqlstring}'],
+        ['s = ${nobody.name:singlequote}', 's = ${nobody.name:singlequote}'],
+        ['s = ${person.ref:sqlstring}', "s = '$other'"],
+      ])('keeps the text of a field path value in %s', (rawSql, expected) => {
+        expect(interpolate(rawSql, person)).toBe(expected);
+      });
+
+      it.each([
+        ["s = '$plain'", "s = 'Smith'"],
+        ['s = $plain', 's = Smith'],
+        ['s IN ($plains)', "s IN ('Smith','Jones')"],
+        ['s = ${plain:sqlstring}', "s = 'Smith'"],
+        ['s = ${plain:singlequote}', "s = 'Smith'"],
+        ['s IN (${plains:sqlstring})', "s IN ('Smith','Jones')"],
+        ['s IN (${plains:singlequote})', "s IN ('Smith','Jones')"],
+        ['s = [[plain:sqlstring]]', "s = 'Smith'"],
+        ['s = [[plain:singlequote]]', "s = 'Smith'"],
+        ['s IN ([[plains:sqlstring]])', "s IN ('Smith','Jones')"],
+        ['s IN ([[plains:singlequote]])', "s IN ('Smith','Jones')"],
+        ['s = ${quoted:sqlstring}', 's = \'say \\"hi\\"\''],
+        ['s = ${quoted:singlequote}', 's = \'say "hi"\''],
+        ['s = [[quoted:sqlstring]]', 's = \'say \\"hi\\"\''],
+        ["s LIKE '$percent'", "s LIKE '50%'"],
+        ['n = $count', 'n = 50'],
+        ['n = ${count:sqlstring}', "n = '50'"],
+        ['s = ${missing:sqlstring} AND t = $missing', 's = ${missing:sqlstring} AND t = $missing'],
+        [
+          's = [[missing:sqlstring]] AND t = [[missing:singlequote]]',
+          's = [[missing:sqlstring]] AND t = [[missing:singlequote]]',
+        ],
+        ['s = ${missing.name:sqlstring}', 's = ${missing.name:sqlstring}'],
+        ['SELECT * FROM ${plain:raw}', 'SELECT * FROM Smith'],
+      ])('gives the same SQL as before for %s', (rawSql, expected) => {
+        expect(interpolate(rawSql)).toBe(expected);
+      });
+
+      it.each([
+        ["s = '$ref'", "s = '$other'"],
+        ['s = ${ref:sqlstring}', "s = '$other'"],
+        ['s = ${ref:singlequote} AND t = $other', "s = '$other' AND t = Smith"],
+        ['s = [[ref:sqlstring]]', "s = '$other'"],
+        ['s = [[ref:singlequote]] AND t = [[other]]', "s = '$other' AND t = Smith"],
+      ])('interpolates %s in one pass', (rawSql, expected) => {
+        expect(interpolate(rawSql)).toBe(expected);
+      });
+
+      it.each([
+        ['$name', "traceID = 'O\\'Brien'"],
+        ['${path}', "traceID = 'C:\\\\temp\\\\'"],
+        ['$plain', "traceID = 'Smith'"],
+      ])('keeps the text of a trace ID variable %s', (traceId, expected) => {
+        const builderOptions: QueryBuilderOptions = {
+          database: 'otel',
+          table: 'otel_traces',
+          queryType: QueryType.Traces,
+          columns: [{ name: 'TraceId', type: 'String', hint: ColumnHint.TraceId }],
+          filters: [],
+          meta: { isTraceIdMode: true, traceId },
+        };
+
+        expect(interpolate(generateSql(builderOptions))).toContain(expected);
+      });
+
+      it.each([
+        ['$name', "IN ('O\\'Brien')"],
+        ['$names', "IN ('O\\'Brien','Smith')"],
+        ['$path', "IN ('C:\\\\temp\\\\')"],
+        ['$plains', "IN ('Smith','Jones')"],
+      ])('keeps the text of a metrics label variable %s', (value, expected) => {
+        const builderOptions: QueryBuilderOptions = {
+          database: 'otel',
+          table: 'otel_metrics_gauge',
+          queryType: QueryType.TimeSeries,
+          metric: {
+            name: 'http.server.request.duration',
+            type: MetricType.Gauge,
+            fn: MetricFunction.Avg,
+            aggregation: MetricSeriesAggregation.Avg,
+            groupBy: [],
+          },
+          filters: [
+            {
+              filterType: 'custom',
+              key: 'Attributes',
+              mapKey: 'os.description',
+              type: 'Map(String, String)',
+              condition: 'AND',
+              operator: FilterOperator.Equals,
+              value,
+            } as Filter,
+          ],
+        };
+
+        expect(interpolate(generateSql(builderOptions))).toContain(`Attributes['os.description'] ${expected}`);
+      });
     });
 
     describe('span link trace retarget (#1889)', () => {
@@ -1296,6 +1548,68 @@ describe('ClickHouseDatasource', () => {
       );
     });
 
+    it.each([
+      { hideTableName: true, key: 'k8s.attrs.`app`' },
+      { hideTableName: false, key: 'events.k8s.attrs.`app`' },
+    ])(
+      'reads values of a JSON column with a dotted name (hideTableNameInAdhocFilters: $hideTableName)',
+      async ({ hideTableName, key }) => {
+        jest.spyOn(templateSrvMock, 'replace').mockImplementation(() => 'db.events');
+        const ds = cloneDeep(mockDatasource);
+        ds.settings.jsonData.hideTableNameInAdhocFilters = hideTableName;
+        const columnsFrame = arrayToDataFrame([{ name: 'k8s.attrs', type: 'JSON', table: 'events' }]);
+        const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
+        const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
+          const sql = request.targets[0].rawSql ?? '';
+          if (sql.includes('::Nullable(String)')) {
+            return of({ data: [valuesFrame] });
+          }
+          return of({ data: [columnsFrame] });
+        });
+
+        const values = await ds.getTagValues({ key });
+        expect(values).toEqual([{ text: 'api' }]);
+        expect(spyOnQuery).toHaveBeenCalledWith(
+          expect.objectContaining({
+            targets: expect.arrayContaining([
+              expect.objectContaining({
+                rawSql: 'select distinct k8s.attrs.`app`::Nullable(String) from db.events limit 1000',
+              }),
+            ]),
+          })
+        );
+      }
+    );
+
+    it('reads values of a JSON column with a dotted name through $__adhoc_column', async () => {
+      jest
+        .spyOn(templateSrvMock, 'replace')
+        .mockImplementation((x) =>
+          x === '$clickhouse_adhoc_query' ? 'SELECT DISTINCT $__adhoc_column FROM events' : x
+        );
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.hideTableNameInAdhocFilters = true;
+      const columnsFrame = arrayToDataFrame([{ name: 'k8s.attrs', type: 'JSON', table: 'events' }]);
+      const valuesFrame = arrayToDataFrame([{ val: 'api' }]);
+      const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((request) => {
+        const sql = request.targets[0].rawSql ?? '';
+        if (sql.includes('::Nullable(String)')) {
+          return of({ data: [valuesFrame] });
+        }
+        return of({ data: [columnsFrame] });
+      });
+
+      const values = await ds.getTagValues({ key: 'k8s.attrs.`app`' });
+      expect(values).toEqual([{ text: 'api' }]);
+      expect(spyOnQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targets: expect.arrayContaining([
+            expect.objectContaining({ rawSql: 'SELECT DISTINCT k8s.attrs.`app`::Nullable(String) FROM events' }),
+          ]),
+        })
+      );
+    });
+
     it('casts a LEGACY dotted JSON key on a cold cache (pins ensureAttributeColumnCache)', async () => {
       // A minted backtick key self-describes and casts with no cache, so it
       // can't catch a broken warm-up. A legacy dotted key (`col.path`, from an
@@ -1819,6 +2133,11 @@ describe('ClickHouseDatasource', () => {
         { name: 'fieldVal2', current: { value: '$__all' } } as any,
       ]);
       expect(val).toEqual(`select stuff from table where fieldVal in ($fieldVal) and 1=1;`);
+    });
+    it('should keep dollar signs in the condition literal', async () => {
+      const rawSql = `select stuff from table where $__conditionalAll(match(name, '^$name$') AND note != '$$', $name) and other = 1;`;
+      const val = createInstance({}).applyConditionalAll(rawSql, [{ name: 'name', current: { value: 'val1' } } as any]);
+      expect(val).toEqual(`select stuff from table where match(name, '^$name$') AND note != '$$' and other = 1;`);
     });
   });
 
@@ -5118,6 +5437,277 @@ describe('ClickHouseDatasource', () => {
         status: 'error',
         message: expect.stringContaining('Auth error'),
         error: expect.any(HealthCheckError),
+      });
+    });
+
+    it('points to the logs or traces settings when the configured table does not exist', async () => {
+      const ds = cloneDeep(mockDatasource);
+      jest.spyOn(ds, 'callHealthCheck').mockResolvedValue({
+        status: HealthStatus.Error,
+        message: '[table] Table otel.otel_logz does not exist. Maybe you meant otel.otel_logs?',
+        details: {},
+      });
+
+      await expect(ds.testDatasource()).rejects.toMatchObject({
+        status: 'error',
+        message:
+          'Table error [Table otel.otel_logz does not exist. Maybe you meant otel.otel_logs?]: Check the database and table names in the logs or traces settings of this data source.',
+      });
+    });
+  });
+
+  // A dashboard "Filter for value" click adds a filter for every panel: here a SQL logs panel
+  // that aliases `SeverityText AS level`, and a traces panel whose table has neither `level`
+  // nor LogAttributes.
+  describe('ad-hoc filters on the columns of each table', () => {
+    const LOGS_SQL =
+      "SELECT Timestamp AS timestamp, Body AS body, SeverityText AS level, LogAttributes FROM otel.otel_logs WHERE ServiceName = 'cart'";
+    const TRACES_SQL = 'SELECT ServiceName, count() AS spans FROM otel.otel_traces GROUP BY ServiceName';
+    const DESCRIBED: Record<string, string[]> = {
+      'DESC TABLE "otel"."otel_logs"': ['Timestamp', 'SeverityText', 'ServiceName', 'Body', 'LogAttributes'],
+      'DESC TABLE "otel"."otel_traces"': ['Timestamp', 'ServiceName', 'Duration', 'SpanAttributes'],
+      'DESC TABLE "otel"."otel_http"': ['Timestamp', 'http.status'],
+    };
+    const filters = [
+      { key: 'level', operator: '=', value: 'info' },
+      { key: 'LogAttributes.event.name', operator: '=', value: 'proxy.access' },
+      { key: 'ServiceName', operator: '=', value: 'frontend-proxy' },
+    ];
+
+    let described: string[];
+    let sent: string[];
+    let backend: jest.SpyInstance;
+
+    beforeEach(() => {
+      described = [];
+      sent = [];
+      jest.spyOn(templateSrvMock, 'replace').mockImplementation((x) => x);
+      jest.spyOn(templateSrvMock, 'getVariables').mockImplementation(() => []);
+      // Stands in for DataSourceWithBackend.query: renders each target through applyTemplateVariables,
+      // answers DESC TABLE with the table's columns, or with no frame for an unknown table, and any
+      // other query with one empty frame per target.
+      backend = jest.spyOn(DataSourceWithBackend.prototype, 'query').mockImplementation(function (
+        this: Datasource,
+        request: DataQueryRequest<CHQuery>
+      ) {
+        const rendered = request.targets.map((t) =>
+          this.applyTemplateVariables(t, request.scopedVars, request.filters)
+        );
+        if (rendered[0].rawSql.startsWith('DESC TABLE')) {
+          described.push(rendered[0].rawSql);
+          const columns = DESCRIBED[rendered[0].rawSql];
+          return of({ data: columns ? [toDataFrame({ fields: [{ name: 'name', values: columns }] })] : [] });
+        }
+        sent.push(...rendered.map((q) => q.rawSql));
+        return of({ data: request.targets.map((t) => toDataFrame({ refId: t.refId, fields: [] })) });
+      });
+    });
+
+    afterEach(() => backend.mockRestore());
+
+    const panelRequest = (...statements: string[]) =>
+      ({
+        targets: statements.map((rawSql, i) => ({ refId: `Q${i}`, rawSql, editorType: EditorType.SQL })),
+        filters,
+        scopedVars: {},
+        timezone: 'UTC',
+      }) as unknown as DataQueryRequest<CHQuery>;
+
+    it('describes each table once, then leaves out the filters a table has no column for', async () => {
+      const ds = cloneDeep(mockDatasource);
+
+      await lastValueFrom(ds.query(panelRequest(LOGS_SQL, TRACES_SQL)));
+
+      expect(described.sort()).toEqual(['DESC TABLE "otel"."otel_logs"', 'DESC TABLE "otel"."otel_traces"']);
+      expect(sent).toEqual([
+        `${LOGS_SQL}\nsettings additional_table_filters={'otel.otel_logs' : ' LogAttributes[\\'event.name\\'] = \\'proxy.access\\' AND ServiceName = \\'frontend-proxy\\' '}`,
+        `${TRACES_SQL}\nsettings additional_table_filters={'otel.otel_traces' : ' ServiceName = \\'frontend-proxy\\' '}`,
+      ]);
+
+      await lastValueFrom(ds.query(panelRequest(TRACES_SQL)));
+      expect(described).toHaveLength(2);
+    });
+
+    it('shares one DESC TABLE between panels that read the same table', async () => {
+      const ds = cloneDeep(mockDatasource);
+
+      await Promise.all([
+        lastValueFrom(ds.query(panelRequest(TRACES_SQL))),
+        lastValueFrom(ds.query(panelRequest(TRACES_SQL))),
+      ]);
+
+      expect(described).toEqual(['DESC TABLE "otel"."otel_traces"']);
+      expect(sent).toHaveLength(2);
+    });
+
+    it('keeps every filter on a table it could not describe, and describes it again next time', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const sql = 'SELECT ServiceName FROM otel.otel_unknown';
+
+      await lastValueFrom(ds.query(panelRequest(sql)));
+      await lastValueFrom(ds.query(panelRequest(sql)));
+
+      expect(described).toEqual(['DESC TABLE "otel"."otel_unknown"', 'DESC TABLE "otel"."otel_unknown"']);
+      expect(sent[1]).toContain(
+        "' level = \\'info\\' AND LogAttributes[\\'event.name\\'] = \\'proxy.access\\' AND ServiceName = \\'frontend-proxy\\' '"
+      );
+    });
+
+    it('does not describe tables for a request without ad-hoc filters', async () => {
+      await lastValueFrom(cloneDeep(mockDatasource).query({ ...panelRequest(TRACES_SQL), filters: [] }));
+
+      expect(described).toEqual([]);
+      expect(sent).toEqual([TRACES_SQL]);
+    });
+
+    describe('notices', () => {
+      const noticesByRefId = (response: DataQueryResponse): Record<string, QueryResultMetaNotice[] | undefined> =>
+        Object.fromEntries((response.data as DataFrame[]).map((frame) => [frame.refId ?? '', frame.meta?.notices]));
+
+      it('adds one notice to the frames of each query that leaves filters out', async () => {
+        const response = await lastValueFrom(cloneDeep(mockDatasource).query(panelRequest(LOGS_SQL, TRACES_SQL)));
+
+        expect(noticesByRefId(response)).toEqual({
+          Q0: [
+            {
+              severity: 'info',
+              text: 'Filter "level = info" isn\'t applied here: otel.otel_logs has no column level.',
+            },
+          ],
+          Q1: [
+            {
+              severity: 'info',
+              text: 'Filter "level = info" isn\'t applied here: otel.otel_traces has no column level. Filter "LogAttributes.event.name = proxy.access" isn\'t applied here: otel.otel_traces has no column LogAttributes.',
+            },
+          ],
+        });
+      });
+
+      it('reads a key from a query source as a column name, as the query does', async () => {
+        jest
+          .spyOn(templateSrvMock, 'replace')
+          .mockImplementation((x) =>
+            x === '$clickhouse_adhoc_query' ? 'SELECT "http.status" FROM otel.otel_http' : x
+          );
+        const sql = 'SELECT Timestamp, `http.status` FROM otel.otel_http';
+
+        const response = await lastValueFrom(
+          cloneDeep(mockDatasource).query({
+            ...panelRequest(sql),
+            filters: [{ key: 'http.status', operator: '=', value: '500' }],
+          })
+        );
+
+        expect(sent).toEqual([
+          `${sql}\nsettings additional_table_filters={'otel.otel_http' : ' http.status = \\'500\\' '}`,
+        ]);
+        expect(noticesByRefId(response)).toEqual({ Q0: undefined });
+      });
+
+      it('keeps the notices a frame already has', async () => {
+        backend.mockImplementation((request: DataQueryRequest<CHQuery>) =>
+          of({
+            data: request.targets.map((t) =>
+              t.rawSql?.startsWith('DESC TABLE')
+                ? toDataFrame({ fields: [{ name: 'name', values: DESCRIBED[t.rawSql] }] })
+                : {
+                    ...toDataFrame({ refId: t.refId, fields: [] }),
+                    meta: { notices: [{ severity: 'warning', text: 'x' }] },
+                  }
+            ),
+          })
+        );
+
+        const response = await lastValueFrom(cloneDeep(mockDatasource).query(panelRequest(TRACES_SQL)));
+
+        expect(noticesByRefId(response).Q0?.map((n) => n.severity)).toEqual(['warning', 'info']);
+      });
+
+      it('adds no notice when the query takes every filter or there are no filters', async () => {
+        const ds = cloneDeep(mockDatasource);
+        const service = [{ key: 'ServiceName', operator: '=', value: 'cart' }];
+
+        const filtered = await lastValueFrom(ds.query({ ...panelRequest(LOGS_SQL, TRACES_SQL), filters: service }));
+        const unfiltered = await lastValueFrom(ds.query({ ...panelRequest(LOGS_SQL, TRACES_SQL), filters: [] }));
+
+        expect(noticesByRefId(filtered)).toEqual({ Q0: undefined, Q1: undefined });
+        expect(noticesByRefId(unfiltered)).toEqual({ Q0: undefined, Q1: undefined });
+      });
+
+      it('adds no notice to a query that places the filters with $__adHocFilters', async () => {
+        const sql = "SELECT * FROM otel.otel_traces SETTINGS $__adHocFilters('otel.otel_traces')";
+
+        const response = await lastValueFrom(cloneDeep(mockDatasource).query(panelRequest(sql)));
+
+        expect(noticesByRefId(response)).toEqual({ Q0: undefined });
+      });
+    });
+
+    describe('getDrilldownsApplicability', () => {
+      const query = (rawSql: string, extra: Partial<CHQuery> = {}) =>
+        ({ refId: 'A', rawSql, editorType: EditorType.SQL, ...extra }) as CHQuery;
+
+      it('reports the filters a panel leaves out, with the reason', async () => {
+        const result = await cloneDeep(mockDatasource).getDrilldownsApplicability({
+          filters,
+          queries: [query(TRACES_SQL)],
+        });
+
+        expect(result).toEqual([
+          { key: 'level', applicable: false, reason: 'otel.otel_traces has no column level.' },
+          {
+            key: 'LogAttributes.event.name',
+            applicable: false,
+            reason: 'otel.otel_traces has no column LogAttributes.',
+          },
+          { key: 'ServiceName', applicable: true },
+        ]);
+      });
+
+      it('counts a filter as applicable when one of the queries takes it', async () => {
+        const result = await cloneDeep(mockDatasource).getDrilldownsApplicability({
+          filters,
+          queries: [query(LOGS_SQL), query(TRACES_SQL)],
+        });
+
+        expect(result).toEqual([
+          {
+            key: 'level',
+            applicable: false,
+            reason: 'otel.otel_logs has no column level. otel.otel_traces has no column level.',
+          },
+          { key: 'LogAttributes.event.name', applicable: true },
+          { key: 'ServiceName', applicable: true },
+        ]);
+      });
+
+      it('keeps the origin of each filter, and skips hidden queries', async () => {
+        const result = await cloneDeep(mockDatasource).getDrilldownsApplicability({
+          filters: [{ key: 'level', operator: '=', value: 'info', origin: 'dashboard' }],
+          queries: [query(LOGS_SQL, { hide: true }), query(TRACES_SQL)],
+        });
+
+        expect(result).toEqual([
+          { key: 'level', origin: 'dashboard', applicable: false, reason: 'otel.otel_traces has no column level.' },
+        ]);
+      });
+
+      it('takes every filter for a query that places them with $__adHocFilters', async () => {
+        const result = await cloneDeep(mockDatasource).getDrilldownsApplicability({
+          filters,
+          queries: [query("SELECT * FROM otel.otel_traces SETTINGS $__adHocFilters('otel.otel_traces')")],
+        });
+
+        expect(result.map((r) => r.applicable)).toEqual([true, true, true]);
+        expect(described).toEqual([]);
+      });
+
+      it('has nothing to report without filters or queries', async () => {
+        const ds = cloneDeep(mockDatasource);
+
+        expect(await ds.getDrilldownsApplicability({ filters: [], queries: [query(TRACES_SQL)] })).toEqual([]);
+        expect(await ds.getDrilldownsApplicability({ filters, queries: [] })).toEqual([]);
+        expect(await ds.getDrilldownsApplicability()).toEqual([]);
       });
     });
   });

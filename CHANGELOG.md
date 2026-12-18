@@ -1,5 +1,96 @@
 # Changelog
 
+## [4.26.0](https://github.com/grafana/clickhouse-datasource/compare/v4.25.0...v4.26.0) (2026-12-18)
+
+
+### 🎉 Features
+
+* **autocomplete:** show function documentation as Markdown ([#2328](https://github.com/grafana/clickhouse-datasource/issues/2328)) ([34883d1](https://github.com/grafana/clickhouse-datasource/commit/34883d1d536a296d481bf998328d5f584ef0a588))
+* **editor:** mark where ClickHouse rejected the query in the SQL editor ([#2319](https://github.com/grafana/clickhouse-datasource/issues/2319)) ([0531846](https://github.com/grafana/clickhouse-datasource/commit/0531846295d81c969cdc3cb93f5bf7a6439709a8))
+* **variables:** escape quotes and backslashes in variable values ([#2477](https://github.com/grafana/clickhouse-datasource/issues/2477)) ([1d8d152](https://github.com/grafana/clickhouse-datasource/commit/1d8d152b4ac663578357dfa472c1095d4e506a1b))
+
+
+### 🐛 Bug Fixes
+
+* **adhoc:** keep dotted JSON column names whole after the table name ([#2435](https://github.com/grafana/clickhouse-datasource/issues/2435)) ([4b04015](https://github.com/grafana/clickhouse-datasource/commit/4b040154968a2c9366eef3270652f03e52104c8f))
+* **adhoc:** list values for JSON columns with dots in their names ([#2406](https://github.com/grafana/clickhouse-datasource/issues/2406)) ([7d16df4](https://github.com/grafana/clickhouse-datasource/commit/7d16df433e3cf5823de2f08f0b4109256a5974a2))
+* **autocomplete:** keep select list aliases that are keywords ([#2409](https://github.com/grafana/clickhouse-datasource/issues/2409)) ([638138d](https://github.com/grafana/clickhouse-datasource/commit/638138dd77825ddd1d7b633a752ba094522816b4))
+* **dashboards:** apply every variable filter on the panels it scopes ([#2198](https://github.com/grafana/clickhouse-datasource/issues/2198)) ([4f3d66c](https://github.com/grafana/clickhouse-datasource/commit/4f3d66cfd120f75980d5218538da37d838efaca2))
+* **editor:** name the expected tokens of a syntax error as they are typed ([#2432](https://github.com/grafana/clickhouse-datasource/issues/2432)) ([e573375](https://github.com/grafana/clickhouse-datasource/commit/e57337548a13f2a742bd29b2fdc01825112affa7))
+* **errorsource:** label native dial failures as downstream ([#2448](https://github.com/grafana/clickhouse-datasource/issues/2448)) ([f42f57d](https://github.com/grafana/clickhouse-datasource/commit/f42f57d3e578752d8233eb18010aa14765f8372e))
+* **logs:** keep the digits of large integers in JSON log fields ([#2484](https://github.com/grafana/clickhouse-datasource/issues/2484)) ([f02aa1a](https://github.com/grafana/clickhouse-datasource/commit/f02aa1a7f2aab20e8ba617f56a29d4c3d4054241))
+* **macros:** round fractional-second intervals up in $__timeInterval and $__interval_s ([#2488](https://github.com/grafana/clickhouse-datasource/issues/2488)) ([ad58c35](https://github.com/grafana/clickhouse-datasource/commit/ad58c350a9e8546e2628e0509390b2174fae7f68))
+* **query-builder:** keep string operators for JSON columns with typed number paths ([#2481](https://github.com/grafana/clickhouse-datasource/issues/2481)) ([01fda51](https://github.com/grafana/clickhouse-datasource/commit/01fda51ef778f6ffc37b8de28e4637f7bc663af5))
+* remove react-router override ([#2420](https://github.com/grafana/clickhouse-datasource/issues/2420)) ([eaa4064](https://github.com/grafana/clickhouse-datasource/commit/eaa40649f900061aad3a32a423de4d9435d50900))
+* **security/unknown/:** update module golang.org/x/net to v0.64.0 [security] ([#2504](https://github.com/grafana/clickhouse-datasource/issues/2504)) ([0fcc669](https://github.com/grafana/clickhouse-datasource/commit/0fcc669590b43bc1c0cd484cf6d54e6b9b4cab8a))
+* **settings:** parse a string port as decimal ([#2471](https://github.com/grafana/clickhouse-datasource/issues/2471)) ([3ce3e12](https://github.com/grafana/clickhouse-datasource/commit/3ce3e1291a0dda587517e7b737f92259be0f76e5))
+
+
+### ✅ Tests
+
+* **canary:** update the snapshot for OTel collector 0.167.0 ([#2540](https://github.com/grafana/clickhouse-datasource/issues/2540)) ([81e82c2](https://github.com/grafana/clickhouse-datasource/commit/81e82c2c74023849825a87a2b41fb4b6a8e39d22))
+* **e2e:** add coverage for variables, macros, ad hoc filters and panels ([#2124](https://github.com/grafana/clickhouse-datasource/issues/2124)) ([08f12ac](https://github.com/grafana/clickhouse-datasource/commit/08f12ac02a2684feacf3be16b5865ecfe00a9f7c))
+* **e2e:** fix failures on Grafana 13.4.0 and 12.4.17 ([#2503](https://github.com/grafana/clickhouse-datasource/issues/2503)) ([cedb334](https://github.com/grafana/clickhouse-datasource/commit/cedb334751906fcdbcdc80a66e793ab25341c8cf))
+* **e2e:** fix failures on Grafana 13.4.0 and 12.4.17 ([#2503](https://github.com/grafana/clickhouse-datasource/issues/2503)) ([4fb871c](https://github.com/grafana/clickhouse-datasource/commit/4fb871c634ca8c9927df0a28c680343a6fbe9e93))
+
+
+### 🤖 Continuous Integration
+
+* call the shared renovate-approve workflow ([#2337](https://github.com/grafana/clickhouse-datasource/issues/2337)) ([b726dd9](https://github.com/grafana/clickhouse-datasource/commit/b726dd982d5f561c2fea5540068c55efe8dd03e2))
+* open create-plugin update PRs on a schedule ([#2467](https://github.com/grafana/clickhouse-datasource/issues/2467)) ([0ffc3b5](https://github.com/grafana/clickhouse-datasource/commit/0ffc3b54862573388e22cc48770c6dd37a480f5e))
+* **publish:** rename the environment input to scope ([#2414](https://github.com/grafana/clickhouse-datasource/issues/2414)) ([7a75da5](https://github.com/grafana/clickhouse-datasource/commit/7a75da51ddfb5c13e22efa9eed5ccab2950a11da))
+* **renovate-gate:** move the gate to prompt 1d on Opus 5.5 at extra-high effort, with an every-major rule ([#2514](https://github.com/grafana/clickhouse-datasource/issues/2514)) ([d5ee202](https://github.com/grafana/clickhouse-datasource/commit/d5ee2025406bdba57af3b9d49dba36a0a7a074b7))
+
+## [4.25.0](https://github.com/grafana/clickhouse-datasource/compare/v4.24.0...v4.25.0) (2026-12-02)
+
+
+### 🎉 Features
+
+* **editor:** wrap long lines in the SQL editor ([#2327](https://github.com/grafana/clickhouse-datasource/issues/2327)) ([5609a7d](https://github.com/grafana/clickhouse-datasource/commit/5609a7de9025f642d97d9224f9d515cad7bf86e4))
+* **metrics:** add OTel metrics as a single-source signal ([#2282](https://github.com/grafana/clickhouse-datasource/issues/2282)) ([156d839](https://github.com/grafana/clickhouse-datasource/commit/156d839bddd499586eefdf34dcdc8efc13ceb869))
+
+
+### 🐛 Bug Fixes
+
+* **adhoc:** keep dotted column names whole when table names are hidden ([#2341](https://github.com/grafana/clickhouse-datasource/issues/2341)) ([5f61dee](https://github.com/grafana/clickhouse-datasource/commit/5f61dee006cac5e3b13ca70c2a47ba554b3b390e))
+* **adhoc:** keep dotted Map and JSON column names whole when table names are hidden ([#2400](https://github.com/grafana/clickhouse-datasource/issues/2400)) ([419b538](https://github.com/grafana/clickhouse-datasource/commit/419b53806c9eddecfb33284a16c7dd5de73b6ed6)), closes [#2398](https://github.com/grafana/clickhouse-datasource/issues/2398)
+* **adhoc:** leave a filter out of a table that lacks its column ([#2331](https://github.com/grafana/clickhouse-datasource/issues/2331)) ([47fe5b7](https://github.com/grafana/clickhouse-datasource/commit/47fe5b7d60aeca40566f278acf8b9e9dc31ab42a))
+* **adhoc:** read keys from a query source as column names, dots included ([#2401](https://github.com/grafana/clickhouse-datasource/issues/2401)) ([0f49562](https://github.com/grafana/clickhouse-datasource/commit/0f495627211552c68dffb0c1e978a643513e3e52)), closes [#2399](https://github.com/grafana/clickhouse-datasource/issues/2399)
+* **adhoc:** resolve chained CTEs to their table in ad-hoc filters ([#2321](https://github.com/grafana/clickhouse-datasource/issues/2321)) ([6ca8106](https://github.com/grafana/clickhouse-datasource/commit/6ca81068cf603250485898860fee187865b66f62))
+* **ast:** keep names that contain default or settings intact ([#2382](https://github.com/grafana/clickhouse-datasource/issues/2382)) ([d58acdb](https://github.com/grafana/clickhouse-datasource/commit/d58acdbf5894ad3b35baffac513f440280f7c0a6))
+* **autocomplete:** insert a variable without repeating the typed $ ([#2326](https://github.com/grafana/clickhouse-datasource/issues/2326)) ([e463510](https://github.com/grafana/clickhouse-datasource/commit/e46351062cd0b6c74a7da9469905ee7524918d2e))
+* **autocomplete:** start a new line on Enter after a space ([#2325](https://github.com/grafana/clickhouse-datasource/issues/2325)) ([ee97ecb](https://github.com/grafana/clickhouse-datasource/commit/ee97ecbd8819f9c01bfa48fd15e2e502be3f2122))
+* **autocomplete:** stop repeating suggestions when several SQL editors are open ([#2318](https://github.com/grafana/clickhouse-datasource/issues/2318)) ([b25ebbd](https://github.com/grafana/clickhouse-datasource/commit/b25ebbd671d875acff3aebb40175710a378d439e))
+* **autocomplete:** suggest columns inside and on top of CTEs ([#2320](https://github.com/grafana/clickhouse-datasource/issues/2320)) ([9d8dbe1](https://github.com/grafana/clickhouse-datasource/commit/9d8dbe12555d640b2dbd0b4191e4dfe225e8e637))
+* **autocomplete:** suggest functions on ClickHouse older than 23.8 ([#2333](https://github.com/grafana/clickhouse-datasource/issues/2333)) ([957a70b](https://github.com/grafana/clickhouse-datasource/commit/957a70b0049f942cf3a117a443a065c69a187d3d))
+* **explore:** share the set-operation rule between log volume and ad-hoc filters ([#2314](https://github.com/grafana/clickhouse-datasource/issues/2314)) ([7f37839](https://github.com/grafana/clickhouse-datasource/commit/7f37839bccbf587349cb70c0d506a1598ba0b881))
+* **format:** format queries with a bare interval such as 5m ([#2380](https://github.com/grafana/clickhouse-datasource/issues/2380)) ([f0d8003](https://github.com/grafana/clickhouse-datasource/commit/f0d8003a83bad576383ba060733bbcd4f288b139))
+* **format:** keep Grafana macros and variables intact when formatting SQL ([#2317](https://github.com/grafana/clickhouse-datasource/issues/2317)) ([ae01d8a](https://github.com/grafana/clickhouse-datasource/commit/ae01d8aa43309f5f74b261eb7f711a456ac7df7d))
+* **health:** check the table of a Single source data source on Save & test ([#2356](https://github.com/grafana/clickhouse-datasource/issues/2356)) ([758f7c0](https://github.com/grafana/clickhouse-datasource/commit/758f7c099640cca2d9cce1f9772c4ff09bae78c3))
+* **logs:** show a notice when the logs builder has no columns to query ([#2309](https://github.com/grafana/clickhouse-datasource/issues/2309)) ([80f9cb7](https://github.com/grafana/clickhouse-datasource/commit/80f9cb70681a172ba5b4f643b51e4002b50ceaf4))
+* **logs:** show plain columns in SQL log details next to attribute maps ([#2329](https://github.com/grafana/clickhouse-datasource/issues/2329)) ([d4ac0f7](https://github.com/grafana/clickhouse-datasource/commit/d4ac0f743deb304b7543da50db19c5fdab693577))
+* **macros:** accept day and week intervals in $__timeGroup ([#2336](https://github.com/grafana/clickhouse-datasource/issues/2336)) ([60de7bb](https://github.com/grafana/clickhouse-datasource/commit/60de7bb67d62ec677eb31133443b386230716319))
+* **macros:** keep dollar signs in $__conditionalAll conditions ([#2381](https://github.com/grafana/clickhouse-datasource/issues/2381)) ([6e136b9](https://github.com/grafana/clickhouse-datasource/commit/6e136b9067f12932ab94157ab918cda52e13ee6b))
+* **queryBuilder:** quote aggregate aliases that are not plain identifiers ([#2390](https://github.com/grafana/clickhouse-datasource/issues/2390)) ([ab5865a](https://github.com/grafana/clickhouse-datasource/commit/ab5865a75eed35ae27f21e15736053c1a4406c80))
+* **validation:** treat the Unicode spaces ClickHouse skips as whitespace ([#2313](https://github.com/grafana/clickhouse-datasource/issues/2313)) ([ea55df8](https://github.com/grafana/clickhouse-datasource/commit/ea55df8ea6e456924177ec5f64ac8ddd2ac1b64d))
+
+
+### ♻️ Code Refactoring
+
+* fix React Compiler lint findings and restore them as errors ([#2385](https://github.com/grafana/clickhouse-datasource/issues/2385)) ([f4e77de](https://github.com/grafana/clickhouse-datasource/commit/f4e77defa72de8849ad8b9d60d6045c61d4fa77f))
+
+
+### ✅ Tests
+
+* **e2e:** fix two Explore tests that fail on their first try ([#2408](https://github.com/grafana/clickhouse-datasource/issues/2408)) ([4e8f6fb](https://github.com/grafana/clickhouse-datasource/commit/4e8f6fb80c2b317fec8e1cdf62e29ab14eb8e872))
+* **e2e:** re-hover the column-roles tooltip until it can be read ([#2364](https://github.com/grafana/clickhouse-datasource/issues/2364)) ([7639331](https://github.com/grafana/clickhouse-datasource/commit/76393313c6eb2d4b5632eaae80c68194d9ce8160))
+* **e2e:** run the Playwright suite against the CI Grafana matrix locally ([#2201](https://github.com/grafana/clickhouse-datasource/issues/2201)) ([0520e39](https://github.com/grafana/clickhouse-datasource/commit/0520e39855ae583a113cface24544008686498b6))
+
+
+### 🤖 Continuous Integration
+
+* **pr-title:** don't cancel overlapping runs, so Renovate can automerge ([#2393](https://github.com/grafana/clickhouse-datasource/issues/2393)) ([4f2e11c](https://github.com/grafana/clickhouse-datasource/commit/4f2e11cfaad1b9f81c1dd635967b296f988b63fb))
+
 ## [4.24.0](https://github.com/grafana/clickhouse-datasource/compare/v4.23.5...v4.24.0) (2026-11-24)
 
 

@@ -319,7 +319,11 @@ test.describe('Switching between single-table data sources in Explore', () => {
     expect(tables).not.toContain('trace_links_logs');
   });
 
-  test('edits in the classic builder fallback update rawSql and run the query', async ({ page, explorePage }) => {
+  test('edits in the classic builder fallback update rawSql and run the query', async ({
+    page,
+    explorePage,
+    selectors,
+  }) => {
     // When a single-table data source opens a query whose type does not match its signal (e.g.
     // a table query on a single-table logs data source), it falls back to the classic builder (#2073).
     // Edits made in that fallback must propagate through onChange and update rawSql (#2231).
@@ -351,7 +355,11 @@ test.describe('Switching between single-table data sources in Explore', () => {
     const updated = waitForQueryOn(page, SINGLE_LOGS_DATASOURCE_UID, 'events');
     await limitInput.fill('250');
     await limitInput.blur();
-    await explorePage.runQuery();
+    // The builder of a Single source data source has no Run Query button, so click the toolbar's.
+    // explorePage.runQuery() gives that click one second and then looks for the button in the
+    // toolbar's overflow menu, which a wide window doesn't have, so a slow click on a busy machine
+    // waited there until the test timed out, after the query had run.
+    await explorePage.getByGrafanaSelector(selectors.components.RefreshPicker.runButtonV2).click();
 
     const { query } = await updated;
     expect(query.rawSql).toContain('LIMIT 250');

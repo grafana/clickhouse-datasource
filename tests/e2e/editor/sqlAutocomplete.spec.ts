@@ -123,10 +123,12 @@ test.describe('SQL editor autocomplete in a dashboard', () => {
       .click();
 
     // Monaco keeps the typed `$` in place, since it is a word separator, so the suggestion has to
-    // insert only `{service}` after it.
-    await expect(panelEditPage.getQueryEditorRow('A').locator('.view-line')).toHaveText([
-      'SELECT * FROM e2e_test.events WHERE service = ${service}',
-    ]);
+    // insert only `{service}` after it. Read the text from Monaco's accessibility textarea rather
+    // than its `.view-line` elements: a narrow editor (Grafana 13.4) word-wraps the query onto
+    // several view lines.
+    await expect(panelEditPage.getQueryEditorRow('A').getByRole('code').getByRole('textbox')).toHaveValue(
+      'SELECT * FROM e2e_test.events WHERE service = ${service}'
+    );
   });
 });
 
@@ -193,5 +195,47 @@ test.describe('SQL editor autocomplete over a CTE', () => {
     await expect
       .poll(async () => (await labels.allTextContents()).map((l) => l.trim()))
       .toEqual(expect.arrayContaining(['engine', 'name']));
+  });
+
+  test('suggests a CTE alias that is a keyword', async ({ page }) => {
+    await page.goto(exploreUrl());
+    await typeSqlLeavingSuggestionsOpen(
+      page,
+      'WITH dbs AS (SELECT name AS first FROM system.databases) SELECT * FROM dbs WHERE fi'
+    );
+    await page.keyboard.press('Control+Space');
+
+    // Monaco can offer `first` as a word of the query too, with the text icon. The CTE column comes
+    // from the plugin as a field.
+    const first = page
+      .locator('.monaco-editor .suggest-widget.visible .monaco-list-row')
+      .filter({ has: page.locator('.label-name', { hasText: /^first$/ }) });
+    await expect(first.locator('.codicon-symbol-field')).toBeVisible();
+  });
+});
+
+test.describe('SQL editor function documentation', () => {
+  test('shows the documentation of a function as Markdown in the suggestion details', async ({ page }) => {
+    await page.goto(exploreUrl());
+    await typeSqlLeavingSuggestionsOpen(page, 'SELECT toStartOfInterval');
+
+    // Control+Space opens the suggestions, and with them open it shows or hides the details of the
+    // focused one, so press it until the details of toStartOfInterval are on screen.
+    const widget = page.locator('.monaco-editor .suggest-widget.visible');
+    const focused = widget.locator('.monaco-list-row.focused .label-name');
+    const details = page.locator('.monaco-editor .suggest-details');
+    await expect(async () => {
+      if (!(await widget.isVisible()) || !(await details.isVisible())) {
+        await page.keyboard.press('Control+Space');
+      }
+      await expect(focused).toHaveText('toStartOfInterval', { timeout: 1000 });
+      await expect(details).toBeVisible({ timeout: 1000 });
+    }).toPass();
+
+    // ClickHouse's own Markdown, rendered: the sections as headings, with none of the metadata lines
+    // the plain text started with. Monaco renders the syntax block as highlighted text, not as <code>.
+    await expect(details).toContainText('toStartOfInterval(value, INTERVAL x unit');
+    await expect(details.locator('strong', { hasText: 'Arguments' })).toBeVisible();
+    await expect(details).not.toContainText('Case insensitive:');
   });
 });
