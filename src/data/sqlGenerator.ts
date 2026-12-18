@@ -1,4 +1,5 @@
 import {
+  AggregateColumn,
   BooleanFilter,
   BuilderMode,
   ColumnHint,
@@ -491,7 +492,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
   const aggregateSelectParts: string[] = [];
   options.aggregates?.forEach((agg) => {
     const alias = getAggregateAlias(agg.alias);
-    const name = `${agg.aggregateType}(${agg.column})`;
+    const name = getAggregateExpression(agg);
     aggregateSelectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
     selectNames.add(alias || name);
   });
@@ -502,7 +503,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
       return;
     }
 
-    selectParts.push(g);
+    selectParts.push(quoteColumnName(g));
   });
 
   // (v3) aggregate selections go AFTER group by
@@ -529,7 +530,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
 
   if ((options.groupBy?.length || 0) > 0) {
     const groupByTime = timeColumn !== undefined ? `, ${timeColumn.alias}` : '';
-    queryParts.push(`${options.groupBy!.join(', ')}${groupByTime}`);
+    queryParts.push(`${options.groupBy!.map(quoteColumnName).join(', ')}${groupByTime}`);
   } else if (hasAggregates && timeColumn) {
     queryParts.push(timeColumn.alias!);
   }
@@ -570,11 +571,11 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
     selectParts.push(getColumnIdentifier(timeColumn));
   }
 
-  options.groupBy?.forEach((g) => selectParts.push(g));
+  options.groupBy?.forEach((g) => selectParts.push(quoteColumnName(g)));
 
   options.aggregates?.forEach((agg) => {
     const alias = getAggregateAlias(agg.alias);
-    const name = `${agg.aggregateType}(${agg.column})`;
+    const name = getAggregateExpression(agg);
     selectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
   });
 
@@ -594,7 +595,7 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
   queryParts.push('GROUP BY');
   if ((options.groupBy?.length || 0) > 0) {
     const groupByTime = timeColumn !== undefined ? `, ${timeColumn.alias}` : '';
-    queryParts.push(`${options.groupBy!.join(', ')}${groupByTime}`);
+    queryParts.push(`${options.groupBy!.map(quoteColumnName).join(', ')}${groupByTime}`);
   } else if (timeColumn) {
     queryParts.push(timeColumn.alias!);
   }
@@ -632,7 +633,7 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
   if (isAggregateMode) {
     options.aggregates?.forEach((agg) => {
       const alias = getAggregateAlias(agg.alias);
-      const name = `${agg.aggregateType}(${agg.column})`;
+      const name = getAggregateExpression(agg);
       selectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
       selectNames.add(alias || name);
     });
@@ -663,7 +664,7 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
 
   if (isAggregateMode && (options.groupBy?.length || 0) > 0) {
     queryParts.push('GROUP BY');
-    queryParts.push(options.groupBy!.join(', '));
+    queryParts.push(options.groupBy!.map(quoteColumnName).join(', '));
   }
 
   const orderBy = getOrderBy(options);
@@ -702,20 +703,7 @@ export const getColumnsByHints = (
 };
 
 const getColumnIdentifier = (col: SelectedColumn): string => {
-  let colName = col.name;
-
-  // allow for functions like count()
-  if (
-    colName.includes('(') ||
-    colName.includes(')') ||
-    colName.includes('"') ||
-    colName.includes('"') ||
-    /\sas\s/i.test(colName)
-  ) {
-    colName = col.name;
-  } else if (colName.includes(' ') || colName.includes(':')) {
-    colName = escapeIdentifier(col.name);
-  }
+  const colName = quoteColumnName(col.name);
 
   if (col.alias && col.alias !== col.name && escapeIdentifier(col.alias) !== colName) {
     return `${colName} as "${col.alias}"`;
@@ -723,6 +711,26 @@ const getColumnIdentifier = (col: SelectedColumn): string => {
 
   return colName;
 };
+
+/**
+ * Quotes a column name that ClickHouse would not read as one identifier (it has a space or a colon). This is the
+ * one rule for every place a column is written: the column list, aggregates, WHERE, GROUP BY and ORDER BY.
+ * Anything that is an expression or is quoted already is left as it is: a function call, a quoted name, a map
+ * access such as a['k'], a list, an operator between spaces such as `bytes / 1024`, DISTINCT and an `as` alias.
+ */
+const quoteColumnName = (name: string): string => {
+  if (
+    /[()"'`[\],]/.test(name) ||
+    /\sas\s/i.test(name) ||
+    /\s[-+*/%=<>|!&^]+\s/.test(name) ||
+    /^distinct\s/i.test(name)
+  ) {
+    return name;
+  }
+  return /[\s:]/.test(name) ? escapeIdentifier(name) : name;
+};
+
+const getAggregateExpression = (agg: AggregateColumn): string => `${agg.aggregateType}(${quoteColumnName(agg.column)})`;
 
 export const getTableIdentifier = (database: string, table: string): string => {
   const sep = !database || !table ? '' : '.';
@@ -825,6 +833,25 @@ const concatQueryParts = (parts: readonly string[]): string => {
 };
 
 /**
+ * Writes an ORDER BY name the way the SELECT list writes it: an aggregate alias through getAggregateAlias, an
+ * aggregate without an alias as its expression, and anything else through quoteColumnName.
+ */
+const getOrderByIdentifier = (options: QueryBuilderOptions, name: string): string => {
+  const aggregates = options.aggregates || [];
+  const byAlias = aggregates.find((a) => a.alias && a.alias === name);
+  if (byAlias) {
+    return getAggregateAlias(byAlias.alias);
+  }
+
+  const byExpression = aggregates.find((a) => `${a.aggregateType}(${a.column})` === name);
+  if (byExpression) {
+    return getAggregateExpression(byExpression);
+  }
+
+  return quoteColumnName(name);
+};
+
+/**
  * Returns the order by list, excluding the "ORDER BY" keyword.
  * If `hintsToGroup` is specified, orderBy columns with hints found in the Set will be grouped together.
  * e.g. when `hintsToGroup` equals Set([ColumnHint.FilterTime, ColumnHint.Time]),
@@ -849,6 +876,8 @@ const getOrderBy = (options: QueryBuilderOptions, hintsToGroup?: Set<ColumnHint>
       if (!colName) {
         return;
       }
+
+      colName = getOrderByIdentifier(options, colName);
 
       const inHintGroup = o.hint && hintsToGroup?.has(o.hint);
 
@@ -919,7 +948,7 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
     }
 
     if (filter.mapKey && type.startsWith('Map')) {
-      column += `['${filter.mapKey}']`;
+      column = `${quoteColumnName(column)}['${filter.mapKey}']`;
       // Extract the value type from Map(KeyType, ValueType)
       const valueType = type.match(/Map\(\s*.+\s*,\s*(.+)\s*\)/)?.[1]?.trim() || 'String';
       type = valueType;
@@ -931,6 +960,8 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
       column = buildJSONPathAccess(column, filter.mapKey);
       // Update type so filter value generation routes through the string-aware branches.
       type = 'String';
+    } else {
+      column = quoteColumnName(column);
     }
 
     filterParts.push(column);
