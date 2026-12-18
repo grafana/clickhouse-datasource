@@ -212,6 +212,10 @@ function getFiltersFromAst(expr: Expr, timeField: string): Filter[] {
         case 'list':
           i = getListFilter(filters, i, e);
           break;
+        case 'ternary':
+          // BETWEEN. The builder has no range operator, and reading only its parts leaves an empty
+          // AND filter and loses the range.
+          throw new Error(`The query has a ${e.op} condition that the query builder cannot represent.`);
         default:
           console.error(`${e?.type} is not supported. This is likely a bug.`);
           break;
