@@ -1005,7 +1005,12 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
         filterParts.push(escapeValue((filter as StringFilter).value || ''));
       }
     } else if (isMultiFilter(type, filter.operator, (filter as MultiFilter).value)) {
-      filterParts.push(`(${(filter as MultiFilter).value?.map((v) => escapeValue(v.trim())).join(', ')})`);
+      // A list read back from SQL such as IN (1, 2) holds numbers, which have no trim() and stay unquoted.
+      filterParts.push(
+        `(${(filter as MultiFilter).value
+          ?.map((v: string | number | boolean) => escapeValue(typeof v === 'string' ? v.trim() : v))
+          .join(', ')})`
+      );
     } else {
       filterParts.push(escapeValue((filter as StringFilter).value || ''));
     }
