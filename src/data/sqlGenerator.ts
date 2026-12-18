@@ -443,7 +443,8 @@ const generateLogsQuery = (_options: QueryBuilderOptions): string => {
       queryParts.push('AND');
     }
 
-    queryParts.push(`(${logMessage.alias || logMessage.name} LIKE '%${options.meta!.logMessageLike}%')`);
+    const likeValue = escapeLikeValue(options.meta!.logMessageLike!);
+    queryParts.push(`(${logMessage.alias || logMessage.name} LIKE '%${likeValue}%')`);
   }
 
   const hintsToGroup = new Set([ColumnHint.FilterTime, ColumnHint.Time]);
@@ -752,6 +753,21 @@ export const JSON_SENTINEL_KEY = '__ch_json__';
 /** Whether getFilters renders the value as the same quoted literal in every value position, with nothing for template interpolation to expand. */
 export const isPlainStringValue = (value: string): boolean => value === value.trim() && !/[$()'"\\]|\[\[/.test(value);
 
+/**
+ * Makes plain text safe to sit inside the single-quoted `'%...%'` literal that LIKE filters build,
+ * so the value is matched as typed. Two layers of escaping are applied, innermost first:
+ * 1. LIKE: `\`, `%` and `_` are backslash-escaped so they match themselves rather than acting as the
+ *    LIKE escape character or wildcards.
+ * 2. String literal: ClickHouse decodes backslash escapes in literals, so every backslash is doubled
+ *    (this includes the ones added in step 1) and single quotes are backslash-escaped.
+ * Values are not treated as LIKE patterns; `%` and `_` typed by the user are literal characters.
+ */
+export const escapeLikeValue = (value: string): string =>
+  value
+    .replace(/[\\%_]/g, '\\$&')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'");
+
 const escapeValue = (value: string | number | boolean): string => {
   // Filter values are typed as strings, but JSON-typed attribute columns can
   // carry numeric/boolean values at runtime. Render those unquoted instead of
@@ -1000,7 +1016,7 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
         filter.operator === FilterOperator.ILike ||
         filter.operator === FilterOperator.NotILike
       ) {
-        filterParts.push(`'%${filter.value || ''}%'`);
+        filterParts.push(`'%${escapeLikeValue(String(filter.value || ''))}%'`);
       } else {
         filterParts.push(escapeValue((filter as StringFilter).value || ''));
       }
