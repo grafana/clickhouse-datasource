@@ -4,19 +4,12 @@
     "github>grafana/grafana-renovate-config//presets/data-sources/base",
     "github>grafana/grafana-renovate-config//presets/data-sources/renovate-gate"
   ],
-  "prConcurrentLimit": 10,
   "packageRules": [
     {
       "description": "@grafana/* 13.2+ peers on react >=19 and we ship React 18 for Grafana 11.6+. Raise grafanaDependency first, then lift this cap",
       "matchDatasources": ["npm"],
       "matchPackageNames": ["@grafana/data", "@grafana/runtime", "@grafana/schema", "@grafana/ui"],
       "allowedVersions": "<13.2.0"
-    },
-    {
-      "description": "Every-major rule: an npm or Go major goes to a human, never the Claude gate. Replacements are included because Renovate can label a same-package major as a replacement. The renovate-approve workflow skips any PR labelled major-needs-human, so only a human approval lets Renovate merge it",
-      "matchManagers": ["npm", "gomod"],
-      "matchUpdateTypes": ["major", "replacement"],
-      "addLabels": ["major-needs-human", "needs-manual-review"]
     },
     {
       "description": "Use chore(deps) for all updates so release-please keeps dependency bumps out of the changelog",
