@@ -151,6 +151,10 @@
       "type": "String"
     },
     {
+      "name": "ScopeAttributes",
+      "type": "Map(LowCardinality(String), String)"
+    },
+    {
       "name": "SpanAttributes",
       "type": "Map(LowCardinality(String), String)"
     },
@@ -193,6 +197,16 @@
     {
       "name": "Links.Attributes",
       "type": "Array(Map(LowCardinality(String), String))"
+    },
+    {
+      "name": "ResourceAttributeItems",
+      "type": "Array(String)",
+      "defaultKind": "ALIAS"
+    },
+    {
+      "name": "SpanAttributeItems",
+      "type": "Array(String)",
+      "defaultKind": "ALIAS"
     }
   ],
   "otel_traces_trace_id_ts": [
@@ -202,11 +216,11 @@
     },
     {
       "name": "Start",
-      "type": "DateTime"
+      "type": "SimpleAggregateFunction(min, DateTime)"
     },
     {
       "name": "End",
-      "type": "DateTime"
+      "type": "SimpleAggregateFunction(max, DateTime)"
     }
   ]
 }
