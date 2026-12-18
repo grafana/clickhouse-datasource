@@ -324,6 +324,32 @@ describe('Query Editor Version Migration', () => {
     expect(migratedQuery).toEqual(latestQuery);
   });
 
+  it.each(['fields', 'metrics', 'filters', 'groupBy', 'orderBy'])(
+    'ignores a %s value that is not an array when migrating a v3 builder query',
+    (key) => {
+      const v3Query = {
+        queryType: 'builder',
+        builderOptions: {
+          database: 'default',
+          table: 'sample',
+          mode: 'list',
+          [key]: 'not-a-list',
+        },
+        rawSql: '',
+      } as unknown as CHQuery;
+
+      const migratedQuery = migrateCHQuery(v3Query) as CHBuilderQuery;
+
+      expect(migratedQuery.builderOptions).toEqual({
+        database: 'default',
+        table: 'sample',
+        queryType: QueryType.Table,
+        mode: BuilderMode.List,
+        columns: [],
+      });
+    }
+  );
+
   it('apply migration for partial v3 query', () => {
     const v3Query = {
       queryType: 'builder',

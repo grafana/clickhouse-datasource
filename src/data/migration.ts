@@ -101,7 +101,7 @@ const migrateV3QueryBuilderOptions = (savedOptions: AnyQueryBuilderOptions): Que
     mapped.mode = savedOptions.mode;
   }
 
-  if (savedOptions['fields'] || Array.isArray(savedOptions['fields'])) {
+  if (Array.isArray(savedOptions['fields'])) {
     const oldColumns: string[] = savedOptions['fields'];
     mapped.columns = oldColumns.map((name: string) => ({ name }));
   }
@@ -128,7 +128,7 @@ const migrateV3QueryBuilderOptions = (savedOptions: AnyQueryBuilderOptions): Que
     mapped.columns!.push(logLevelColumn);
   }
 
-  if (savedOptions['metrics'] || Array.isArray(savedOptions['metrics'])) {
+  if (Array.isArray(savedOptions['metrics'])) {
     const oldAggregates: any[] = savedOptions['metrics'];
     mapped.aggregates = oldAggregates.map((agg) => ({
       aggregateType: agg['aggregation'],
@@ -137,7 +137,7 @@ const migrateV3QueryBuilderOptions = (savedOptions: AnyQueryBuilderOptions): Que
     }));
   }
 
-  if (savedOptions.filters || Array.isArray(savedOptions.filters)) {
+  if (Array.isArray(savedOptions.filters)) {
     const oldFilters: Filter[] = savedOptions.filters;
 
     mapped.filters = oldFilters.map((filter: Filter) => {
@@ -155,11 +155,11 @@ const migrateV3QueryBuilderOptions = (savedOptions: AnyQueryBuilderOptions): Que
     });
   }
 
-  if (savedOptions.groupBy || Array.isArray(savedOptions.groupBy)) {
+  if (Array.isArray(savedOptions.groupBy)) {
     mapped.groupBy = savedOptions.groupBy;
   }
 
-  if (savedOptions.orderBy || Array.isArray(savedOptions.orderBy)) {
+  if (Array.isArray(savedOptions.orderBy)) {
     mapped.orderBy = savedOptions.orderBy;
   }
 
