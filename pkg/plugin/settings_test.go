@@ -724,6 +724,26 @@ func TestLoadSettingsCustomSettingsScalarValues(t *testing.T) {
 	}, got.CustomSettings)
 }
 
+func TestLoadSettingsCustomSettingsTrimsNames(t *testing.T) {
+	got, err := LoadSettings(context.Background(), backend.DataSourceInstanceSettings{
+		JSONData: []byte(`{"host": "test", "port": 9000, "customSettings": [
+			{"setting": " max_threads ", "value": 4},
+			{"setting": "\tmax_execution_time\n", "value": "30"}
+		]}`),
+		DecryptedSecureJSONData: map[string]string{},
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, []CustomSetting{
+		{Setting: "max_threads", Value: "4"},
+		{Setting: "max_execution_time", Value: "30"},
+	}, got.CustomSettings)
+
+	// The trimmed names are what the driver sends to ClickHouse.
+	opts, err := buildClickHouseOptions(context.Background(), got, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, clickhouse.Settings{"max_threads": "4", "max_execution_time": "30"}, opts.Settings)
+}
+
 // TestLoadSettingsWrongTypesDoNotPanic checks that a jsonData value of an
 // unexpected JSON type, as a hand-written provisioning file can produce, is a
 // downstream error instead of a panic.
