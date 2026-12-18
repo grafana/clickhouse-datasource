@@ -774,6 +774,29 @@ func TestLoadSettingsHttpHeadersWrongTypeDoesNotPanic(t *testing.T) {
 	})
 }
 
+func TestLoadHttpHeaders_SkipsBlankNames(t *testing.T) {
+	jsonData := map[string]interface{}{
+		"httpHeaders": []interface{}{
+			map[string]interface{}{"name": "  ", "value": "plain-blank"},
+			map[string]interface{}{"name": " X-Plain ", "value": "plain"},
+		},
+	}
+	secure := map[string]string{
+		"secureHttpHeaders. ":             "secure-blank",
+		"secureHttpHeaders.":              "secure-empty",
+		"secureHttpHeaders. X-Secure ":    "secure",
+		"secureHttpHeaders.X-No-Value":    "",
+		"unrelated.secureHttpHeaders.Foo": "ignored",
+	}
+
+	got := loadHttpHeaders(jsonData, secure)
+
+	want := map[string]string{"X-Plain": "plain", "X-Secure": "secure"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("loadHttpHeaders() = %v, want %v", got, want)
+	}
+}
+
 func TestLoadSettingsStringPort(t *testing.T) {
 	tests := []struct {
 		description string
