@@ -780,6 +780,28 @@ describe('getQueryOptionsFromSql', () => {
     });
   });
 
+  describe('NOT conditions', () => {
+    it('refuses a NOT it cannot represent instead of dropping the negation', () => {
+      expect(() => getQueryOptionsFromSql(`SELECT Body FROM "db"."foo" WHERE NOT ServiceName = 'cart'`)).toThrow(
+        /NOT condition/
+      );
+      expect(() => getQueryOptionsFromSql(`SELECT Body FROM "db"."foo" WHERE NOT Count >= 5`)).toThrow(/NOT condition/);
+    });
+
+    it('does not turn a later LIKE into NOT LIKE', () => {
+      expect(() =>
+        getQueryOptionsFromSql(`SELECT Body FROM "db"."foo" WHERE NOT ServiceName = 'cart' AND Body LIKE '%x%'`)
+      ).toThrow(/NOT condition/);
+    });
+
+    it('still reads NOT LIKE back', () => {
+      const options = getQueryOptionsFromSql(`SELECT Body FROM "db"."foo" WHERE Body NOT LIKE '%x%'`);
+      expect(options.filters).toEqual([
+        { key: 'Body', operator: FilterOperator.NotLike, value: '%x%', type: 'string' },
+      ]);
+    });
+  });
+
   describe('a time series query taken to SQL and back', () => {
     const timeRange: DateFilterWithoutValue = {
       filterType: 'custom',
