@@ -251,6 +251,11 @@ func TestInterpolateWithSearchFilterAcceptsQuotedUseThatLooksTricky(t *testing.T
 			want: "SELECT * FROM t WHERE b LIKE 'v%_x'",
 		},
 		{
+			name: "empty parentheses keep a following group out of the arguments",
+			sql:  "SELECT * FROM t WHERE match(b, '^$__searchFilter()(x|y)')",
+			want: "SELECT * FROM t WHERE match(b, '^v%(x|y)')",
+		},
+		{
 			name: "a bare occurrence only inside a hash comment",
 			sql:  "SELECT 1 # a = $__searchFilter\nWHERE b = '$__searchFilter'",
 			want: "SELECT 1 # a = v%\nWHERE b = 'v%'",

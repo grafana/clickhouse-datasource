@@ -79,6 +79,8 @@ describe('normalizeSearchFilterMacro', () => {
     ],
     ["a LIKE '${__searchFilter}_x'", "a LIKE '$__searchFilter()_x'"],
     ["a LIKE '${__searchFilter}%'", "a LIKE '$__searchFilter%'"],
+    ["match(a, '^${__searchFilter}(x|y)')", "match(a, '^$__searchFilter()(x|y)')"],
+    ["a LIKE '[[__searchFilter]](x)'", "a LIKE '$__searchFilter()(x)'"],
   ])('rewrites %s', (from, to) => {
     expect(normalizeSearchFilterMacro(from)).toBe(to);
   });

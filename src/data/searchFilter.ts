@@ -56,8 +56,9 @@ const BRACE_FORMS = /\$\{__searchFilter(?::[^}]*)?\}|\[\[__searchFilter(?::[^\]]
  * the same escaping and quoting check as the plain form. A format after the name
  * (${__searchFilter:raw}) is dropped: the backend does the escaping.
  *
- * When a name character follows ($__searchFilter would read it as part of the macro
- * name) the macro is written with empty parentheses.
+ * When a name character or an opening parenthesis follows, the macro is written with
+ * empty parentheses, so the backend does not read that text as part of the macro name
+ * or as its arguments.
  */
 export function normalizeSearchFilterMacro(sql: string): string {
   if (!sql.includes('__searchFilter')) {
@@ -65,6 +66,6 @@ export function normalizeSearchFilterMacro(sql: string): string {
   }
   return sql.replace(BRACE_FORMS, (match, offset: number) => {
     const next = sql.charAt(offset + match.length);
-    return /[A-Za-z0-9_]/.test(next) ? '$__searchFilter()' : '$__searchFilter';
+    return /[A-Za-z0-9_(]/.test(next) ? '$__searchFilter()' : '$__searchFilter';
   });
 }
