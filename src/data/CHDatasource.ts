@@ -85,6 +85,7 @@ import {
   TIME_FIELD_ALIAS,
 } from './logs';
 import { applyMinIntervalToScopedVars } from './queryInterval';
+import { normalizeSearchFilterMacro, splitSearchFilter, withSearchFilter } from './searchFilter';
 import {
   escapeIdentifier,
   generateSql,
@@ -747,7 +748,12 @@ export class Datasource
 
     // resolve template variables
     rawQuery = this.applyConditionalAll(rawQuery, templateSrvVariables);
-    rawQuery = this.replace(rawQuery, applyMinIntervalToScopedVars(scoped, query.minInterval)) || '';
+    // The text typed into a variable dropdown is sent to the backend as its own field so that
+    // $__searchFilter is expanded there as an escaped string literal. Left in the scoped vars,
+    // the template service would paste it into the SQL unescaped.
+    const { scopedVars, searchFilter } = splitSearchFilter(scoped);
+    rawQuery = normalizeSearchFilterMacro(rawQuery);
+    rawQuery = this.replace(rawQuery, applyMinIntervalToScopedVars(scopedVars, query.minInterval)) || '';
 
     if (!this.skipAdHocFilter) {
       if (this.adHocFiltersStatus === AdHocFilterStatus.disabled && filters.length > 0) {
@@ -775,6 +781,7 @@ export class Datasource
     return {
       ...query,
       rawSql: rawQuery,
+      searchFilter,
     };
   }
 
@@ -2136,7 +2143,7 @@ export class Datasource
       const req = {
         targets: [{ ...request, refId: String(Math.random()) }],
         range: options ? options.range : (getTemplateSrv() as any).timeRange,
-        scopedVars: options?.scopedVars,
+        scopedVars: withSearchFilter(options?.scopedVars, options?.searchFilter),
       } as DataQueryRequest<CHQuery>;
       const subscription = this.query(req).subscribe((res: DataQueryResponse) => {
         signal?.removeEventListener('abort', onAbort);

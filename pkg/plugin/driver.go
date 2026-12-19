@@ -593,12 +593,29 @@ func injectGrafanaUserHeader(ctx context.Context, req *backend.QueryDataRequest)
 // handlers ($__table, $__column) return plain errors, and sqlds only
 // downstream-classifies bad-argument-count and bracket errors on its own —
 // so without this wrap those would be miscounted as plugin errors.
-func interpolateMacros(_ context.Context, query *sqlutil.Query, _ json.RawMessage) (string, error) {
-	sql, err := macros.Interpolate(query.RawSQL, query)
+func interpolateMacros(_ context.Context, query *sqlutil.Query, rawJSON json.RawMessage) (string, error) {
+	sql, err := macros.InterpolateWithSearchFilter(query.RawSQL, query, searchFilterFromJSON(rawJSON))
 	if err != nil {
 		return "", backend.DownstreamError(err)
 	}
 	return sql, nil
+}
+
+// searchFilterFromJSON reads the text typed into a query variable dropdown from
+// the query model. The frontend sets "searchFilter" on variable queries only,
+// so every other query, and any model that does not parse, gets an empty
+// string, which is what $__searchFilter expands to when nothing was typed.
+func searchFilterFromJSON(rawJSON json.RawMessage) string {
+	if len(rawJSON) == 0 {
+		return ""
+	}
+	var model struct {
+		SearchFilter string `json:"searchFilter"`
+	}
+	if err := json.Unmarshal(rawJSON, &model); err != nil {
+		return ""
+	}
+	return model.SearchFilter
 }
 
 // minIntervalPattern is the grammar for a per-query min interval: one integer

@@ -389,6 +389,7 @@ WHERE $__timeFilter(date_time)
 | `$__timeInterval(columnName)`                | Interval from panel time range (seconds), for grouping.                                          | `toStartOfInterval(toDateTime(column), INTERVAL 20 second)`                                                                           |
 | `$__timeInterval_ms(columnName)`             | Interval from panel time range (milliseconds), for grouping.                                     | `toStartOfInterval(toDateTime64(column, 3), INTERVAL 20 millisecond)`                                                                 |
 | `$__conditionalAll(condition, $templateVar)` | Uses the first parameter when the template variable does not select all values; otherwise `1=1`. | `condition` or `1=1`                                                                                                                  |
+| `$__searchFilter`                            | Text typed into a query variable drop-down followed by `%`, escaped for use inside a single-quoted string. `%` when nothing is typed. | `name LIKE '$__searchFilter'` becomes `name LIKE 'web%'`                                                                             |
 
 You can also use brace notation `{}` when the macro parameter must contain a query or other expression.
 

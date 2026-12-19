@@ -1222,6 +1222,57 @@ func TestInterpolateMacros(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, backend.IsDownstreamError(err))
 	})
+
+	t.Run("expands $__searchFilter from the searchFilter field of the query model", func(t *testing.T) {
+		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name LIKE '$__searchFilter'", TimeRange: timeRange}
+		got, err := interpolateMacros(t.Context(), q, json.RawMessage(`{"rawSql":"x","searchFilter":"it's"}`))
+		require.NoError(t, err)
+		assert.Equal(t, `SELECT name FROM hosts WHERE name LIKE 'it\'s%'`, got)
+	})
+
+	t.Run("expands $__searchFilter to nothing when the model has no searchFilter", func(t *testing.T) {
+		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name LIKE '$__searchFilter'", TimeRange: timeRange}
+		for _, model := range []json.RawMessage{nil, json.RawMessage(`{}`), json.RawMessage(`{"searchFilter":""}`), json.RawMessage(`not json`), json.RawMessage(`{"searchFilter":5}`)} {
+			got, err := interpolateMacros(t.Context(), q, model)
+			require.NoError(t, err)
+			assert.Equal(t, "SELECT name FROM hosts WHERE name LIKE '%'", got)
+		}
+	})
+
+	t.Run("returns a downstream error when $__searchFilter is not inside quotes", func(t *testing.T) {
+		q := &sqlutil.Query{RawSQL: "SELECT name FROM hosts WHERE name = $__searchFilter", TimeRange: timeRange}
+		_, err := interpolateMacros(t.Context(), q, json.RawMessage(`{"searchFilter":"1 OR 1=1"}`))
+		require.Error(t, err)
+		assert.True(t, backend.IsDownstreamError(err))
+		assert.Contains(t, err.Error(), "single-quoted string literal")
+	})
+}
+
+func TestSearchFilterFromJSON(t *testing.T) {
+	assert.Equal(t, "abc", searchFilterFromJSON(json.RawMessage(`{"searchFilter":"abc","rawSql":"SELECT 1"}`)))
+	assert.Equal(t, "", searchFilterFromJSON(json.RawMessage(`{"rawSql":"SELECT 1"}`)))
+	assert.Equal(t, "", searchFilterFromJSON(nil))
+}
+
+// TestSearchFilterThroughQueryData proves the typed text travels from the
+// query model on the wire to the SQL, escaped, over the full sqlds path.
+func TestSearchFilterThroughQueryData(t *testing.T) {
+	ds := sqlds.NewDatasource(&Clickhouse{})
+	var got string
+	ds.Interpolator = func(ctx context.Context, q *sqlutil.Query, rawJSON json.RawMessage) (string, error) {
+		sql, err := interpolateMacros(ctx, q, rawJSON)
+		got = sql
+		return sql, err
+	}
+
+	_, err := ds.QueryData(t.Context(), &backend.QueryDataRequest{
+		Queries: []backend.DataQuery{{
+			RefID: "A",
+			JSON:  []byte(`{"rawSql":"SELECT name FROM hosts WHERE name LIKE '$__searchFilter'","searchFilter":"a' OR 1=1 --"}`),
+		}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT name FROM hosts WHERE name LIKE 'a\' OR 1=1 --%'`, got)
 }
 
 // TestMissingTableMacroIsDownstream proves the downstream classification
