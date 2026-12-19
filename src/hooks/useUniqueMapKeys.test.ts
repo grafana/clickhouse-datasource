@@ -62,4 +62,25 @@ describe('useUniqueMapKeys', () => {
 
     expect(result!.current).toHaveLength(2);
   });
+
+  it('clears the keys when the lookup for another column fails', async () => {
+    const mockDs = {} as Datasource;
+    mockDs.fetchUniqueMapKeys = jest.fn((col: string) =>
+      col === 'LogAttributes' ? Promise.resolve(['service.name']) : Promise.reject(new Error('map keys lookup failed'))
+    );
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    let hook: ReturnType<typeof renderHook<readonly string[], { column: string }>>;
+    await act(async () => {
+      hook = renderHook(({ column }) => useUniqueMapKeys(mockDs, column, 'otel', 'otel_logs'), {
+        initialProps: { column: 'LogAttributes' },
+      });
+    });
+    expect(hook!.result.current).toEqual(['service.name']);
+
+    await act(async () => {
+      hook!.rerender({ column: 'ResourceAttributes' });
+    });
+    expect(hook!.result.current).toEqual([]);
+  });
 });

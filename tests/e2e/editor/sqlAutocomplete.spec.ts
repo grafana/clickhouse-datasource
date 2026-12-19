@@ -239,3 +239,17 @@ test.describe('SQL editor function documentation', () => {
     await expect(details).not.toContainText('Case insensitive:');
   });
 });
+
+test.describe('SQL editor autocomplete in a Map column', () => {
+  test("suggests the keys of a Map column after `['`", async ({ page }) => {
+    skipFixtureTestsOnCloud('map_events.sql');
+    await page.goto(exploreUrl());
+    // The typed quote opens the list of the keys that the column holds in the table.
+    await typeSqlLeavingSuggestionsOpen(page, "SELECT * FROM e2e_test.map_events WHERE labels['");
+
+    const labels = page.locator('.monaco-editor .suggest-widget.visible .monaco-list-row .label-name');
+    await expect
+      .poll(async () => (await labels.allTextContents()).map((l) => l.trim()))
+      .toEqual(expect.arrayContaining(['http.method', 'region']));
+  });
+});
