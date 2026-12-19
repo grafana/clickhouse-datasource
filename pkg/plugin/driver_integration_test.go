@@ -1060,6 +1060,147 @@ func TestConvertDate32(t *testing.T) {
 	}
 }
 
+// connectPlugin opens the plugin's own connection to the test server, as a data source does.
+func connectPlugin(t *testing.T, protocol clickhouse_sql.Protocol) *sql.DB {
+	return connectPluginAs(t, protocol, getEnv("CLICKHOUSE_USERNAME", "default"), getEnv("CLICKHOUSE_PASSWORD", ""))
+}
+
+// connectPluginAs opens the plugin's own connection to the test server as another user.
+func connectPluginAs(t *testing.T, protocol clickhouse_sql.Protocol, username, password string) *sql.DB {
+	port := getEnv("CLICKHOUSE_PORT", "9000")
+	name := "native"
+	if protocol == clickhouse_sql.HTTP {
+		port = getEnv("CLICKHOUSE_HTTP_PORT", "8123")
+		name = "http"
+	}
+	host := getEnv("CLICKHOUSE_HOST", "localhost")
+	ssl := getEnv("CLICKHOUSE_SSL", "false")
+	settings := backend.DataSourceInstanceSettings{
+		JSONData:                []byte(fmt.Sprintf(`{ "server": "%s", "port": %s, "username": "%s", "secure": %s, "protocol": "%s" }`, host, port, username, ssl, name)),
+		DecryptedSecureJSONData: map[string]string{"password": password},
+	}
+	db, err := (&Clickhouse{}).Connect(context.Background(), settings, json.RawMessage{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// ClickHouse keeps the paths of a JSON column beyond max_dynamic_paths, and the types of a Dynamic
+// column beyond max_types, in shared data. From 25.6 it can send them as separate sub-columns.
+func TestReadJSONAndDynamicSharedData(t *testing.T) {
+	canTest, err := CheckMinServerVersion(setupConnection(t, clickhouse_sql.Native, nil), 25, 6, 0)
+	if err != nil {
+		t.Skip(err.Error())
+		return
+	}
+	if !canTest {
+		t.Skipf("Skipping the shared data test as version is < 25.6.0")
+		return
+	}
+	for name, protocol := range Protocols {
+		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {
+			conn, close := setupTest(t, "ts DateTime, attributes JSON(max_dynamic_paths = 1), value Dynamic(max_types = 1)", protocol, nil)
+			defer close(t)
+			// One insert, one part: `region` and Int64 come first, so the other paths and types go to
+			// shared data.
+			_, err := conn.Exec(`INSERT INTO simple_table VALUES
+				('2024-03-15 10:00:00', '{"region":"eu"}', 42::Int64),
+				('2024-03-15 10:01:00', '{"host":"web-1"}', 'warm'),
+				('2024-03-15 10:02:00', '{"zone":"b"}', 1.5::Float64)`)
+			require.NoError(t, err)
+
+			rows, err := connectPlugin(t, protocol).Query("SELECT attributes, value FROM simple_table ORDER BY ts")
+			require.NoError(t, err)
+			frame, err := sqlutil.FrameFromRows(rows, -1, converters.ClickhouseConverters...)
+			require.NoError(t, err)
+
+			want := [][2]string{{`{"region":"eu"}`, `42`}, {`{"host":"web-1"}`, `"warm"`}, {`{"zone":"b"}`, `1.5`}}
+			require.Equal(t, len(want), frame.Rows())
+			for i, row := range want {
+				for j, expected := range row {
+					value, ok := frame.Fields[j].ConcreteAt(i)
+					require.True(t, ok)
+					assert.JSONEq(t, expected, string(value.(json.RawMessage)))
+				}
+			}
+		})
+	}
+}
+
+// A read of several parts in the order of the sorting key puts JSON paths and Dynamic types in shared
+// data too, with the default limits.
+func TestReadJSONAndDynamicFromSeveralPartsInOrder(t *testing.T) {
+	canTest, err := CheckMinServerVersion(setupConnection(t, clickhouse_sql.Native, nil), 25, 6, 0)
+	if err != nil {
+		t.Skip(err.Error())
+		return
+	}
+	if !canTest {
+		t.Skipf("Skipping the shared data test as version is < 25.6.0")
+		return
+	}
+	for name, protocol := range Protocols {
+		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {
+			conn := setupConnection(t, protocol, nil)
+			_, err := conn.Exec("DROP TABLE IF EXISTS parts_table")
+			require.NoError(t, err)
+			_, err = conn.Exec("CREATE TABLE parts_table (ts DateTime, attributes JSON, value Dynamic) ENGINE = MergeTree ORDER BY ts")
+			require.NoError(t, err)
+			t.Cleanup(func() { _, _ = conn.Exec("DROP TABLE parts_table") })
+			_, err = conn.Exec("SYSTEM STOP MERGES parts_table")
+			require.NoError(t, err)
+			_, err = conn.Exec(`INSERT INTO parts_table VALUES ('2024-03-15 10:00:00', '{"region":"eu"}', 42::Int64)`)
+			require.NoError(t, err)
+			_, err = conn.Exec(`INSERT INTO parts_table VALUES ('2024-03-15 10:01:00', '{"host":"web-1"}', 'warm')`)
+			require.NoError(t, err)
+
+			rows, err := connectPlugin(t, protocol).Query("SELECT attributes, value FROM parts_table ORDER BY ts DESC")
+			require.NoError(t, err)
+			frame, err := sqlutil.FrameFromRows(rows, -1, converters.ClickhouseConverters...)
+			require.NoError(t, err)
+
+			want := [][2]string{{`{"host":"web-1"}`, `"warm"`}, {`{"region":"eu"}`, `42`}}
+			require.Equal(t, len(want), frame.Rows())
+			for i, row := range want {
+				for j, expected := range row {
+					value, ok := frame.Fields[j].ConcreteAt(i)
+					require.True(t, ok)
+					assert.JSONEq(t, expected, string(value.(json.RawMessage)))
+				}
+			}
+		})
+	}
+}
+
+// A read-only user may change only the settings the docs list, so the connection does not send the
+// setting that reads shared data, and queries still run.
+func TestConnectAsReadOnlyUser(t *testing.T) {
+	admin := setupConnection(t, clickhouse_sql.Native, nil)
+	for _, statement := range []string{
+		"DROP USER IF EXISTS grafana_readonly_test",
+		"DROP SETTINGS PROFILE IF EXISTS grafana_readonly_test",
+		"CREATE SETTINGS PROFILE grafana_readonly_test SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY",
+		"CREATE USER grafana_readonly_test IDENTIFIED WITH no_password SETTINGS PROFILE 'grafana_readonly_test'",
+		"GRANT SELECT ON *.* TO grafana_readonly_test",
+	} {
+		if _, err := admin.Exec(statement); err != nil {
+			t.Skipf("Skipping the read-only user test, the test user cannot manage users: %s", err)
+			return
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec("DROP USER IF EXISTS grafana_readonly_test")
+		_, _ = admin.Exec("DROP SETTINGS PROFILE IF EXISTS grafana_readonly_test")
+	})
+	for name, protocol := range Protocols {
+		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {
+			var one uint8
+			require.NoError(t, connectPluginAs(t, protocol, "grafana_readonly_test", "").QueryRow("SELECT 1").Scan(&one))
+			assert.Equal(t, uint8(1), one)
+		})
+	}
+}
+
 func TestConvertEnum(t *testing.T) {
 	for name, protocol := range Protocols {
 		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {

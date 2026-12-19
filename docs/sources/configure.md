@@ -69,6 +69,8 @@ At a minimum the user must be allowed to change the following settings:
 | ---------------------- | --------------------------------------------------------- |
 | **max_execution_time** | Enforces the query timeout configured in the data source. |
 
+From ClickHouse 25.6, the plugin also sets `output_format_native_use_flattened_dynamic_and_json_serialization` when the user may change it. It lets the plugin read the JSON paths and Dynamic types that ClickHouse keeps in shared data. To use it with a read-only user, make it changeable in read-only mode as well.
+
 When `readonly = 1` is set, ClickHouse blocks all setting changes by default. To allow the required settings without disabling read-only mode:
 
 1. Create a [settings profile or constraint](https://clickhouse.com/docs/en/operations/settings/constraints-on-settings) for the Grafana user.
