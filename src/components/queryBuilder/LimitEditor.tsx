@@ -34,7 +34,12 @@ export const LimitEditor = (props: LimitEditorProps) => {
         type="number"
         min={0}
         onChange={(e) => setLimit(e.currentTarget.valueAsNumber)}
-        onBlur={() => props.onLimitChange(limit)}
+        onBlur={() => {
+          // Keep the stored limit a whole number, since the generated LIMIT clause has to be one.
+          const whole = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+          setLimit(whole);
+          props.onLimitChange(whole);
+        }}
       />
     </InlineField>
   );

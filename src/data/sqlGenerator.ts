@@ -888,7 +888,8 @@ const getOrderBy = (options: QueryBuilderOptions, hintsToGroup?: Set<ColumnHint>
  * Returns the limit clause including the "LIMIT" keyword
  */
 const getLimit = (limit?: number | undefined): string => {
-  limit = Math.max(0, limit || 0);
+  // ClickHouse only accepts an integer LIMIT, so a fractional value from the Limit input is rounded down.
+  limit = Math.max(0, Math.floor(limit || 0));
   if (limit > 0) {
     return 'LIMIT ' + limit;
   }

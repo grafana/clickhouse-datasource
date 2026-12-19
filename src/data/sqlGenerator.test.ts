@@ -1754,4 +1754,28 @@ describe('isPlainStringValue', () => {
   it.each(['$x', '(', 'x)', "O'Brien", 'say "hi"', 'c\\d', '[[v]]', ' pad', 'pad '])('rejects %j', (value) => {
     expect(isPlainStringValue(value)).toBe(false);
   });
+
+  it('writes a whole-number LIMIT for a fractional limit', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'default',
+      table: 'sample',
+      queryType: QueryType.Table,
+      columns: [{ name: 'a', type: 'UInt64' }],
+      limit: 12.7,
+    };
+
+    expect(generateSql(opts)).toBe('SELECT a FROM "default"."sample" LIMIT 12');
+  });
+
+  it('omits the LIMIT for a fractional limit below one', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'default',
+      table: 'sample',
+      queryType: QueryType.Table,
+      columns: [{ name: 'a', type: 'UInt64' }],
+      limit: 0.5,
+    };
+
+    expect(generateSql(opts)).toBe('SELECT a FROM "default"."sample"');
+  });
 });
