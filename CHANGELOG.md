@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.26.1](https://github.com/grafana/clickhouse-datasource/compare/v4.26.0...v4.26.1) (2026-12-19)
+
+
+### 🐛 Bug Fixes
+
+* **macros:** honour backslash-escaped quotes in macro arguments ([#2516](https://github.com/grafana/clickhouse-datasource/issues/2516)) ([906b182](https://github.com/grafana/clickhouse-datasource/commit/906b182bdaa8974febbc1a2d0d0e534588313354))
+* **migration:** ignore v3 builder options that are not arrays ([#2510](https://github.com/grafana/clickhouse-datasource/issues/2510)) ([c3206e7](https://github.com/grafana/clickhouse-datasource/commit/c3206e7137ddf42216512d4ee4d7b6a00e8ede66))
+* **query-builder:** keep the LIMIT of a query a whole number ([#2511](https://github.com/grafana/clickhouse-datasource/issues/2511)) ([df5f93f](https://github.com/grafana/clickhouse-datasource/commit/df5f93fae52158ea05da7d83a4ff849cf4b7bdff))
+
 ## [4.26.0](https://github.com/grafana/clickhouse-datasource/compare/v4.25.0...v4.26.0) (2026-12-18)
 
 
