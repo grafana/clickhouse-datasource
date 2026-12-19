@@ -5,10 +5,12 @@ import { CHQueryEditor } from './CHQueryEditor';
 import * as ui from '@grafana/ui';
 import { mockDatasource, newMockDatasource } from '__mocks__/datasource';
 import { CHQuery, EditorType } from 'types/sql';
-import { ColumnHint, FilterOperator, QueryType } from 'types/queryBuilder';
+import { ColumnHint, FilterOperator, QueryType, TableColumn } from 'types/queryBuilder';
 import { pluginVersion } from 'utils/version';
 import { selectors } from 'selectors';
-import { CoreApp } from '@grafana/data';
+import { CoreApp, getDefaultTimeRange, LoadingState, PanelData } from '@grafana/data';
+import { Datasource } from 'data/CHDatasource';
+import { CHLogsConfig } from 'types/config';
 
 jest.mock('@grafana/ui', () => ({
   ...jest.requireActual<typeof ui>('@grafana/ui'),
@@ -774,6 +776,201 @@ describe('Query Editor', () => {
       for (const [changedQuery] of onChange.mock.calls) {
         expect(changedQuery.builderOptions.meta?.datasourceUid).toBeUndefined();
       }
+    });
+  });
+
+  describe('compact logs defaults in a fresh Explore pane', () => {
+    // An older OTel logs table, with the TimestampTime column that the "auto (latest)" schema lacks.
+    const olderOtelLogsColumns: TableColumn[] = [
+      { name: 'Timestamp', type: 'DateTime64(9)', picklistValues: [] },
+      { name: 'TimestampTime', type: 'DateTime', picklistValues: [] },
+      { name: 'SeverityText', type: 'LowCardinality(String)', picklistValues: [] },
+      { name: 'ServiceName', type: 'LowCardinality(String)', picklistValues: [] },
+      { name: 'Body', type: 'String', picklistValues: [] },
+    ];
+    // A non-OTel logs table, whose roles come from the column names.
+    const plainLogsColumns: TableColumn[] = [
+      { name: 'timestamp', type: 'DateTime', picklistValues: [] },
+      { name: 'message', type: 'String', picklistValues: [] },
+      { name: 'level', type: 'String', picklistValues: [] },
+    ];
+    const logsDatasource = (logs: CHLogsConfig, tableColumns: TableColumn[]) => {
+      const datasource = newMockDatasource();
+      datasource.settings.jsonData.configMode = 'single-table';
+      datasource.settings.jsonData.signalType = 'logs';
+      datasource.settings.jsonData.logs = logs;
+      // The columns arrive after the pane has run its first query.
+      const columns = () => new Promise<TableColumn[]>((resolve) => setTimeout(() => resolve(tableColumns), 30));
+      datasource.fetchColumns = jest.fn(columns);
+      datasource.getColumnsCached = jest.fn(columns);
+      return datasource;
+    };
+    const autoOtelLogsDatasource = () =>
+      logsDatasource(
+        { defaultDatabase: 'otel', defaultTable: 'otel_logs', otelEnabled: true, otelVersion: 'latest' },
+        olderOtelLogsColumns
+      );
+    // Without OTel the defaults hold meta.otelVersion as undefined, a key the JSON copy loses.
+    const plainLogsDatasource = () =>
+      logsDatasource({ defaultDatabase: 'db', defaultTable: 'events', otelEnabled: false }, plainLogsColumns);
+    // The data Grafana passes to the query rows after a run of these queries.
+    const ranData = (targets: CHQuery[]): PanelData => {
+      const range = getDefaultTimeRange();
+      return {
+        state: LoadingState.Done,
+        series: [],
+        timeRange: range,
+        request: {
+          app: CoreApp.Explore,
+          requestId: 'explore_left',
+          interval: '1s',
+          intervalMs: 1000,
+          range,
+          scopedVars: {},
+          targets,
+          timezone: 'browser',
+          startTime: 0,
+        },
+      };
+    };
+    // A new Explore query carries only its refId.
+    const newQuery = (refId: string) => ({ refId }) as CHQuery;
+
+    // Like an Explore pane: its data starts as not started, and its first run starts firstRunAfterMs
+    // after the editor sends the query, then hands the query back as a JSON copy, as Explore does once
+    // it has written the query to the URL. Grafana reports a run reportAfterMs after it starts, keeping
+    // the previous run's request until then, and leaves out of the request the queries the data source
+    // drops. A new run cancels the one before, which then never reports.
+    const ExplorePane = (props: {
+      datasource: Datasource;
+      runs: string[];
+      firstRunAfterMs: number;
+      reportAfterMs: number;
+    }) => {
+      const { datasource, runs, firstRunAfterMs, reportAfterMs } = props;
+      const [query, setQuery] = React.useState<CHQuery>(newQuery('A'));
+      const [data, setData] = React.useState<PanelData>({
+        state: LoadingState.NotStarted,
+        series: [],
+        timeRange: getDefaultTimeRange(),
+      });
+      const stored = React.useRef(query);
+      const sent = React.useRef(false);
+      const latestRun = React.useRef(0);
+      const run = () => {
+        const ran = stored.current;
+        const id = ++latestRun.current;
+        runs.push(ran.rawSql);
+        setData((previous) => ({ ...previous, state: LoadingState.Loading }));
+        setTimeout(() => {
+          if (latestRun.current === id) {
+            setData(ranData([ran].filter((target) => datasource.filterQuery(target))));
+          }
+        }, reportAfterMs);
+      };
+      return (
+        <CHQueryEditor
+          app={CoreApp.Explore}
+          query={query}
+          data={data}
+          onChange={(next) => {
+            stored.current = next;
+            setQuery(next);
+            if (!sent.current) {
+              sent.current = true;
+              setTimeout(() => {
+                run();
+                setQuery(JSON.parse(JSON.stringify(stored.current)));
+              }, firstRunAfterMs);
+            }
+          }}
+          onRunQuery={run}
+          datasource={datasource}
+        />
+      );
+    };
+
+    const otelTable = {
+      table: 'an "auto (latest)" OTel table with TimestampTime',
+      buildDatasource: autoOtelLogsDatasource,
+      filledSql: 'TimestampTime >= $__fromTime',
+    };
+    // Without any column of its own the early query has no SQL, so the data source drops it.
+    const plainTable = {
+      table: 'a non-OTel table without configured columns',
+      buildDatasource: plainLogsDatasource,
+      filledSql: 'timestamp >= $__fromTime',
+    };
+    // The columns arrive after 30 ms.
+    const reportedBefore = { reported: 'before the columns arrive', firstRunAfterMs: 0, reportAfterMs: 0 };
+    const stillLoading = { reported: 'after the columns arrive', firstRunAfterMs: 0, reportAfterMs: 100 };
+    it.each([
+      { ...otelTable, ...reportedBefore },
+      { ...otelTable, ...stillLoading },
+      { ...plainTable, ...reportedBefore },
+      { ...plainTable, ...stillLoading },
+    ])(
+      'runs the query once more with the columns of $table, when its first run reports $reported',
+      async ({ buildDatasource, filledSql, firstRunAfterMs, reportAfterMs }) => {
+        const runs: string[] = [];
+
+        render(
+          <ExplorePane
+            datasource={buildDatasource()}
+            runs={runs}
+            firstRunAfterMs={firstRunAfterMs}
+            reportAfterMs={reportAfterMs}
+          />
+        );
+
+        await waitFor(() => expect(runs).toHaveLength(2));
+        expect(runs[0]).not.toContain(filledSql);
+        expect(runs[1]).toContain(filledSql);
+        await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+        expect(runs).toHaveLength(2);
+      }
+    );
+
+    it.each([otelTable, plainTable])(
+      'runs the query once, with the columns of $table, when they arrive before the first run',
+      async ({ buildDatasource, filledSql }) => {
+        const runs: string[] = [];
+
+        render(<ExplorePane datasource={buildDatasource()} runs={runs} firstRunAfterMs={100} reportAfterMs={0} />);
+
+        await waitFor(() => expect(runs).toHaveLength(1));
+        expect(runs[0]).toContain(filledSql);
+        await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+        expect(runs).toHaveLength(1);
+      }
+    );
+
+    it('does not run an added query that has not run yet', async () => {
+      const onChange = jest.fn();
+      const onRunQuery = jest.fn();
+      const ranQueryA: CHQuery = { pluginVersion, refId: 'A', editorType: EditorType.SQL, rawSql: 'SELECT 1' };
+      const AddedRow = () => {
+        const [query, setQuery] = React.useState<CHQuery>(newQuery('B'));
+        return (
+          <CHQueryEditor
+            app={CoreApp.Explore}
+            query={query}
+            data={ranData([ranQueryA])}
+            onChange={(next) => {
+              onChange(next);
+              setQuery(next);
+            }}
+            onRunQuery={onRunQuery}
+            datasource={autoOtelLogsDatasource()}
+          />
+        );
+      };
+
+      render(<AddedRow />);
+
+      await waitFor(() => expect(onChange.mock.lastCall[0].rawSql).toContain('TimestampTime >= $__fromTime'));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      expect(onRunQuery).not.toHaveBeenCalled();
     });
   });
 
