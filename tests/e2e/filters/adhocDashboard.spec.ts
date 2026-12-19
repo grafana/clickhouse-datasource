@@ -210,3 +210,75 @@ test.describe('Ad hoc filter dashboard flow', () => {
     expect(rowCount(body)).toBe(3);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Ad hoc filters on SELECT aliases
+//
+// A dashboard with two panels on e2e_test.events. One names the expression
+// upper(level) `severity`, which no column is called; the other gives it the
+// column name `level`. The filter comes in the URL, as from a shared link,
+// keyed without the table name, as Filter for value keys it.
+// ---------------------------------------------------------------------------
+
+const ALIAS_DASHBOARD_UID = 'e2e-adhoc-alias-dash';
+const SEVERITY_SQL = 'SELECT upper(level) AS severity, message FROM e2e_test.events';
+const LEVEL_SQL = 'SELECT upper(level) AS level, message FROM e2e_test.events';
+
+function aliasDashboard(): Record<string, unknown> {
+  const dashboard = JSON.parse(readFileSync(DASHBOARD_JSON_PATH, 'utf-8')) as Record<string, unknown>;
+  const datasource = { type: 'grafana-clickhouse-datasource', uid: 'clickhouse-e2e' };
+  const panel = (id: number, rawSql: string) => ({
+    id,
+    type: 'table',
+    title: rawSql,
+    datasource,
+    gridPos: { h: 8, w: 12, x: (id - 1) * 12, y: 0 },
+    targets: [{ refId: 'A', datasource, editorType: 'sql', pluginVersion: '', rawSql, queryType: 'table', format: 1 }],
+  });
+  return {
+    ...dashboard,
+    id: null,
+    uid: ALIAS_DASHBOARD_UID,
+    title: 'E2E ad hoc aliases',
+    panels: [panel(1, SEVERITY_SQL), panel(2, LEVEL_SQL)],
+  };
+}
+
+test.describe('Ad hoc filters on SELECT aliases', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeEach(async ({ page }) => {
+    skipFixtureTestsOnCloud('seed.sql');
+    const response = await page.request.post('/api/dashboards/db', {
+      data: { dashboard: aliasDashboard(), overwrite: true },
+    });
+    expect(response.ok()).toBeTruthy();
+  });
+
+  // The panel queries run as the dashboard loads, so the dashboard is opened
+  // once to wait on it, and then again with the filter in the URL.
+  const filterParams = (filter: string) => new URLSearchParams({ 'var-adhoc_filters': filter });
+
+  test('filters a panel through the expression of an alias that no column has', async ({ gotoDashboardPage }) => {
+    const dashboardPage = await gotoDashboardPage({ uid: ALIAS_DASHBOARD_UID });
+    const severityPanel = waitForPanelQueryContaining(dashboardPage, ['AS severity', " (upper(level)) = \\'ERROR\\' "]);
+    await dashboardPage.goto({ uid: ALIAS_DASHBOARD_UID, queryParams: filterParams('severity|=|ERROR') });
+
+    // seed.sql has two level='error' rows.
+    expect(rowCount(await severityPanel)).toBe(2);
+  });
+
+  test('tests the expression where an alias gives it a column name, and the column elsewhere', async ({
+    gotoDashboardPage,
+  }) => {
+    const dashboardPage = await gotoDashboardPage({ uid: ALIAS_DASHBOARD_UID });
+    const levelPanel = waitForPanelQueryContaining(dashboardPage, ['AS level', " (upper(level)) = \\'ERROR\\' "]);
+    const severityPanel = waitForPanelQueryContaining(dashboardPage, ['AS severity', " level = \\'ERROR\\' "]);
+    await dashboardPage.goto({ uid: ALIAS_DASHBOARD_UID, queryParams: filterParams('level|=|ERROR') });
+
+    // The panel that shows upper(level) as level keeps its two ERROR rows. The
+    // other panel tests the column, which holds lower case, so nothing matches.
+    expect(rowCount(await levelPanel)).toBe(2);
+    expect(rowCount(await severityPanel)).toBe(0);
+  });
+});
