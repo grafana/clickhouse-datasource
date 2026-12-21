@@ -219,6 +219,9 @@ function getFiltersFromAst(expr: Expr, timeField: string): Filter[] {
     },
   }));
   visitor.expr(expr);
+  if (notFlag) {
+    throw new Error('The query has a NOT condition that the query builder cannot represent.');
+  }
   return filters;
 }
 
@@ -341,6 +344,10 @@ function getBinaryFilter(e: ExprBinary, filters: Filter[], i: number, notFlag: b
     if (notFlag && filters[i].operator === FilterOperator.Like) {
       filters[i].operator = FilterOperator.NotLike;
       notFlag = false;
+    } else if (notFlag && filters[i].operator !== FilterOperator.GreaterThanOrEqual) {
+      // Only LIKE and the NOT (... >= $__fromTime ...) time range have a NOT form in the builder. Leaving
+      // the flag set would drop the negation here and flip the next LIKE filter instead.
+      throw new Error(`The query has a NOT condition on '${e.op}' that the query builder cannot represent.`);
     }
   }
   return notFlag;
