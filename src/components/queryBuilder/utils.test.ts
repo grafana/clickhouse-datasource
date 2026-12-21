@@ -780,6 +780,24 @@ describe('getQueryOptionsFromSql', () => {
     });
   });
 
+  describe('functions in the select list', () => {
+    it('refuses a function the builder cannot represent instead of selecting its argument', () => {
+      expect(() => getQueryOptionsFromSql(`SELECT lower(Body) FROM "db"."foo"`)).toThrow(/lower\(\)/);
+      expect(() => getQueryOptionsFromSql(`SELECT toStartOfHour(Timestamp) AS t, count(*) FROM "db"."foo"`)).toThrow(
+        /tostartofhour\(\)/
+      );
+      expect(() => getQueryOptionsFromSql(`SELECT intDiv(Duration, 1000) FROM "db"."foo"`)).toThrow(/intdiv\(\)/);
+    });
+
+    it('still reads aggregates and the time bucket macros', () => {
+      const options = getQueryOptionsFromSql(
+        `SELECT $__timeInterval(Timestamp) AS "time", count(*) FROM "db"."foo" GROUP BY time`
+      );
+      expect(options.columns?.[0]).toEqual(expect.objectContaining({ name: 'Timestamp', alias: 'time' }));
+      expect(options.aggregates).toEqual([expect.objectContaining({ aggregateType: AggregateType.Count })]);
+    });
+  });
+
   describe('a time series query taken to SQL and back', () => {
     const timeRange: DateFilterWithoutValue = {
       filterType: 'custom',
