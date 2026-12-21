@@ -780,6 +780,17 @@ describe('getQueryOptionsFromSql', () => {
     });
   });
 
+  describe('BETWEEN conditions', () => {
+    it('refuses BETWEEN instead of dropping the range', () => {
+      expect(() => getQueryOptionsFromSql(`SELECT Body FROM "db"."foo" WHERE Count BETWEEN 1 AND 5`)).toThrow(
+        /BETWEEN/
+      );
+      expect(() =>
+        getQueryOptionsFromSql(`SELECT Body FROM "db"."foo" WHERE a = 1 AND Count NOT BETWEEN 1 AND 5 AND c = 3`)
+      ).toThrow(/BETWEEN/);
+    });
+  });
+
   describe('a time series query taken to SQL and back', () => {
     const timeRange: DateFilterWithoutValue = {
       filterType: 'custom',
