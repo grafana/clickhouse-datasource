@@ -136,7 +136,8 @@ const FilterValueMultiSuggestItem = (props: {
   const wrapper = useRef<HTMLDivElement>(null);
   // The Grafana MultiCombobox keeps the search text after a selection; that text is consumed, not a value.
   const consumed = useRef('');
-  const values = (props.value || []).filter(Boolean);
+  // Lists read back from SQL hold numbers, so only drop empty entries, not a falsy 0.
+  const values = (props.value || []).filter((v) => v !== null && v !== undefined && v !== '');
   const typedText = () => wrapper.current?.querySelector('input')?.value.trim() ?? '';
   const loadOptions = async (input: string) => (await props.suggest(input)).map((value) => ({ label: value, value }));
   return (
