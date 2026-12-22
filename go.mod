@@ -3,7 +3,7 @@ module github.com/grafana/clickhouse-datasource
 go 1.27.4
 
 require (
-	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
+	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/docker/go-units v0.5.0
 	github.com/elazarl/goproxy v1.9.5
 	github.com/grafana/dsconfig/schema v0.0.14
