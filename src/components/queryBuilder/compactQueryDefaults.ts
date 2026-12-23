@@ -135,43 +135,75 @@ export const isSameQueryOptions = (a: QueryBuilderOptions, b: QueryBuilderOption
   return isEqual(withoutOwner(a), withoutOwner(b));
 };
 
+/** True when the query's location differs from the one this data source is configured for. */
+const isOnOtherLocation = (
+  builderOptions: QueryBuilderOptions,
+  location: { database: string; table: string }
+): boolean =>
+  builderOptions.table !== location.table ||
+  Boolean(location.database && builderOptions.database !== location.database);
+
 /**
- * True when a logs or traces builder query was carried over from another data source and does
- * not fit this single-table data source: its query type does not match the signal, or it reads
- * a table other than the configured one.
+ * True when a compact query reads a table other than the one this data source is configured for.
+ * A query with no table of its own reads the configured one, and a metrics data source holds one
+ * table per data point type, so a metric names its own. Such a query may have been kept from
+ * another data source or authored on purpose, which cannot be told apart outside Explore.
+ */
+export const isQueryOnOtherTable = (
+  builderOptions: QueryBuilderOptions,
+  datasource: Datasource,
+  signalType: SignalType
+): boolean => {
+  if (signalType === 'metrics' || !builderOptions.table) {
+    return false;
+  }
+
+  const location = getSingleTableLocation(datasource, signalType);
+  return Boolean(location.table) && isOnOtherLocation(builderOptions, location);
+};
+
+/**
+ * True when a builder query was carried over from another data source and does not fit this
+ * single-table data source: its query type does not match the signal, or it reads a table other
+ * than the configured one.
  *
  * Grafana keeps the query as-is when the user switches between two data sources of the same
  * plugin type, so a carried-over query still records the other data source in
  * `meta.datasourceUid`. A query without that record, or with this data source's, belongs here
  * (a panel opened in Explore, a history entry, a shared link) and is kept.
  *
- * Table and time series queries are never treated as carried over, since a single-table data
- * source does not build them; they were authored and are kept. Neither are queries opened from
- * a trace or log link, which carry `meta.minimized` (even once expanded).
+ * A metrics data source builds time series queries that carry a metric, so a logs or traces query
+ * never fits it, and a query that carries a metric fits any metrics data source: the metric it
+ * names sets the table to read.
+ *
+ * Table queries are never treated as carried over, since a single-table data source does not
+ * build them; they were authored and are kept. Neither are queries opened from a trace or log
+ * link, which carry `meta.minimized` (even once expanded).
  */
 export const isQueryFromOtherSingleTableSource = (
   builderOptions: QueryBuilderOptions,
   datasource: Datasource,
   signalType: SignalType
 ): boolean => {
-  const isCompactShaped = builderOptions.queryType === QueryType.Logs || builderOptions.queryType === QueryType.Traces;
+  const isCompactShaped =
+    builderOptions.queryType === QueryType.Logs ||
+    builderOptions.queryType === QueryType.Traces ||
+    Boolean(builderOptions.metric);
   const owner = builderOptions.meta?.datasourceUid;
-  const { database, table } = getSingleTableLocation(datasource, signalType);
-  if (
-    !isCompactShaped ||
-    builderOptions.meta?.minimized !== undefined ||
-    !table ||
-    !owner ||
-    owner === datasource.uid
-  ) {
+  if (!isCompactShaped || builderOptions.meta?.minimized !== undefined || !owner || owner === datasource.uid) {
     return false;
   }
 
-  return (
-    isCompactQueryTypeMismatch(builderOptions, signalType) ||
-    builderOptions.table !== table ||
-    Boolean(database && builderOptions.database !== database)
-  );
+  if (signalType === 'metrics') {
+    return !builderOptions.metric;
+  }
+
+  const location = getSingleTableLocation(datasource, signalType);
+  if (!location.table) {
+    return false;
+  }
+
+  return isCompactQueryTypeMismatch(builderOptions, signalType) || isOnOtherLocation(builderOptions, location);
 };
 
 /**
@@ -253,6 +285,34 @@ export const convertCarriedOverQuery = (
     filters,
     meta: logMessageLike ? { ...defaults.meta, logMessageLike } : defaults.meta,
   };
+};
+
+/**
+ * The options this data source builds for its signal, keeping what still fits from
+ * `builderOptions`. This is what a notice offers when a query from another data source, or one
+ * authored before this data source switched to single-table mode, cannot be shown here. The
+ * target table's columns are fetched because fitting filters needs them.
+ */
+export const convertToSignalDefaults = async (
+  datasource: Datasource,
+  signalType: SignalType,
+  builderOptions: QueryBuilderOptions
+): Promise<QueryBuilderOptions> => {
+  if (signalType === 'metrics') {
+    // Metrics defaults pick no metric yet: the metric picked next sets the table to read.
+    return withDatasourceUid(buildCompactQueryDefaults(datasource, signalType), datasource.uid);
+  }
+
+  const { database, table } = getSingleTableLocation(datasource, signalType);
+  // A failed fetch converts with no columns, so only fitting role filters are kept.
+  const columns = table
+    ? await datasource.getColumnsCached(database, table).catch((ex: unknown) => {
+        console.error(ex);
+        return [];
+      })
+    : [];
+  const defaults = buildCompactQueryDefaults(datasource, signalType, '', columns);
+  return withDatasourceUid(convertCarriedOverQuery(builderOptions, defaults, columns), datasource.uid);
 };
 
 /**

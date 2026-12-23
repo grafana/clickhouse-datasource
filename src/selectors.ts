@@ -142,6 +142,8 @@ export const Components = {
   },
   QueryBuilder: {
     expandBuilderButton: 'query-builder__expand-builder-button',
+    signalDefaultsNotice: 'query-builder__signal-defaults-notice',
+    useSignalDefaultsButton: 'query-builder__use-signal-defaults-button',
     LogsQueryBuilder: {
       LogMessageLikeInput: {
         input: 'query-builder__logs-query-builder__log-message-like-input__input',
@@ -164,6 +166,7 @@ export const Components = {
       filterEditor: 'query-builder__metrics-editor__filter-editor',
       identityWarning: 'query-builder__metrics-editor__identity-warning',
       heatmapNotice: 'query-builder__metrics-editor__heatmap-notice',
+      carriedOverNotice: 'query-builder__metrics-editor__carried-over-notice',
     },
     TimeSeriesQueryBuilder: {
       columnRolesHelp: 'query-builder__time-series-query-builder__column-roles-help',
