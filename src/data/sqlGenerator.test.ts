@@ -1748,6 +1748,8 @@ describe('column names that need quoting outside the column list', () => {
     orderBy: [{ name: 'Service Name', dir: OrderByDirection.ASC }],
   };
 
+  const tableColumns = new Set(['Service Name', 'id', 'Timestamp', 'Request Bytes']);
+
   it('quotes a name with a space in the WHERE, GROUP BY and ORDER BY clauses', () => {
     expect(generateSql(table)).toBe(
       `SELECT "Service Name", count(id) as total FROM "db"."events" WHERE ( "Service Name" = 'cart' ) GROUP BY "Service Name" ORDER BY "Service Name" ASC`
@@ -1815,11 +1817,22 @@ describe('column names that need quoting outside the column list', () => {
     'a * 2 + b',
     'a, b',
     'DISTINCT user',
+    'Timestamp::Date',
+    'x IS NULL',
+    'a AND b',
   ])('leaves %s as written', (name) => {
     const options: QueryBuilderOptions = { ...table, orderBy: [{ name, dir: OrderByDirection.DESC }] };
-    expect(generateSql(options)).toContain(`ORDER BY ${name} DESC`);
+    expect(generateSql(options, tableColumns)).toContain(`ORDER BY ${name} DESC`);
   });
-  it.each(['bytes / 1024', 'a + b'])(
+
+  it('leaves a cast as written when the table columns are not known', () => {
+    const options: QueryBuilderOptions = {
+      ...table,
+      orderBy: [{ name: 'Timestamp::Date', dir: OrderByDirection.DESC }],
+    };
+    expect(generateSql(options)).toContain('ORDER BY Timestamp::Date DESC');
+  });
+  it.each(['bytes / 1024', 'a + b', 'Timestamp::Date', 'x IS NULL'])(
     'does not quote the typed expression %s in GROUP BY or the time series SELECT',
     (g) => {
       const trend: QueryBuilderOptions = {
@@ -1831,10 +1844,10 @@ describe('column names that need quoting outside the column list', () => {
         aggregates: [{ aggregateType: AggregateType.Count, column: 'id', alias: 'total' }],
         groupBy: [g],
       };
-      const sql = generateSql(trend);
+      const sql = generateSql(trend, tableColumns);
       expect(sql).toContain(`"time", ${g}, count(id) as total`);
       expect(sql).toContain(`GROUP BY ${g}, time`);
-      expect(generateSql({ ...table, groupBy: [g] })).toContain(`GROUP BY ${g}`);
+      expect(generateSql({ ...table, groupBy: [g] }, tableColumns)).toContain(`GROUP BY ${g}`);
     }
   );
 
@@ -1911,5 +1924,83 @@ describe('column names that need quoting outside the column list', () => {
     expect(sql).toContain('sum("Request Bytes") as total');
     expect(sql).toContain('count(*)');
     expect(sql).toContain('max(toFloat64(a b))');
+  });
+
+  describe('with the table columns', () => {
+    const columns = new Set(['Revenue - USD', "Customer's Name", 'Price [USD]', 'Is Active', 'bytes', 'id']);
+
+    it.each(['Revenue - USD', "Customer's Name", 'Price [USD]', 'Is Active'])(
+      'quotes the column %s everywhere it is written and reads it back',
+      (name) => {
+        const quoted = `"${name}"`;
+        const options: QueryBuilderOptions = {
+          database: 'db',
+          table: 'sales',
+          queryType: QueryType.Table,
+          mode: BuilderMode.Aggregate,
+          columns: [{ name }],
+          aggregates: [{ aggregateType: AggregateType.Count, column: 'id', alias: 'total' }],
+          groupBy: [name],
+          orderBy: [{ name, dir: OrderByDirection.ASC }],
+        };
+        const sql = generateSql(options, columns);
+        expect(sql).toBe(
+          `SELECT ${quoted}, count(id) as total FROM "db"."sales" GROUP BY ${quoted} ORDER BY ${quoted} ASC`
+        );
+        const roundTrip = getQueryOptionsFromSql(sql);
+        expect(roundTrip.groupBy).toEqual([name]);
+        expect(generateSql({ ...options, columns: roundTrip.columns, groupBy: roundTrip.groupBy }, columns)).toBe(sql);
+      }
+    );
+
+    it('quotes a column named like a subtraction in a SELECT, a filter and an aggregate', () => {
+      const options: QueryBuilderOptions = {
+        database: 'db',
+        table: 'sales',
+        queryType: QueryType.Table,
+        mode: BuilderMode.List,
+        columns: [{ name: 'Revenue - USD' }],
+        aggregates: [{ aggregateType: AggregateType.Sum, column: 'Revenue - USD' }],
+        filters: [
+          {
+            filterType: 'custom',
+            key: 'Revenue - USD',
+            type: 'Float64',
+            condition: 'AND',
+            operator: FilterOperator.GreaterThan,
+            value: 5,
+          },
+        ],
+      };
+      expect(generateSql(options, columns)).toBe(
+        `SELECT "Revenue - USD" FROM "db"."sales" WHERE ( "Revenue - USD" > 5 )`
+      );
+      expect(generateSql({ ...options, mode: BuilderMode.Aggregate }, columns)).toContain('sum("Revenue - USD")');
+    });
+
+    it('still leaves an expression on a column that is not in the list as written', () => {
+      const options: QueryBuilderOptions = {
+        database: 'db',
+        table: 'sales',
+        queryType: QueryType.Table,
+        mode: BuilderMode.List,
+        columns: [{ name: 'bytes / 1024' }, { name: 'bytes IS NULL' }],
+      };
+      expect(generateSql(options, columns)).toBe(`SELECT bytes / 1024, bytes IS NULL FROM "db"."sales"`);
+    });
+
+    it('orders by the quoted alias a selected column is given', () => {
+      const options: QueryBuilderOptions = {
+        database: 'db',
+        table: 'sales',
+        queryType: QueryType.Table,
+        mode: BuilderMode.List,
+        columns: [{ name: 'bytes', alias: 'Total Bytes' }],
+        orderBy: [{ name: 'Total Bytes', dir: OrderByDirection.DESC }],
+      };
+      expect(generateSql(options, columns)).toBe(
+        `SELECT bytes as "Total Bytes" FROM "db"."sales" ORDER BY "Total Bytes" DESC`
+      );
+    });
   });
 });
