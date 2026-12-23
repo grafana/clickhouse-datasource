@@ -481,7 +481,10 @@ func customSettingsSetting(jsonData map[string]interface{}) ([]CustomSetting, er
 			return nil, backend.DownstreamError(fmt.Errorf("could not parse customSettings[%d]: expected an object, got %T", i, item))
 		}
 		name, ok := itemMap["setting"].(string)
-		if !ok || strings.TrimSpace(name) == "" {
+		// A setting name never contains whitespace, so one pasted with a stray
+		// space would reach ClickHouse as an unknown setting.
+		name = strings.TrimSpace(name)
+		if !ok || name == "" {
 			return nil, backend.DownstreamError(fmt.Errorf("could not parse customSettings[%d]: setting must be a non-empty string", i))
 		}
 		var value string
