@@ -58,6 +58,13 @@ describe('unit conversion', () => {
     expect(nanosecondsToStoredUnit(1_200_000_000, TimeUnit.Milliseconds)).toBe(1200);
   });
 
+  it('does not leak floating-point error into the stored value', () => {
+    const parsed = parseDurationInput('2.01s') as { nanoseconds: number };
+    expect(nanosecondsToStoredUnit(parsed.nanoseconds, TimeUnit.Milliseconds)).toBe(2010);
+    const parsed2 = parseDurationInput('1.07s') as { nanoseconds: number };
+    expect(nanosecondsToStoredUnit(parsed2.nanoseconds, TimeUnit.Milliseconds)).toBe(1070);
+  });
+
   it('converts to seconds as a decimal', () => {
     expect(nanosecondsToStoredUnit(1_500_000_000, TimeUnit.Seconds)).toBe(1.5);
   });

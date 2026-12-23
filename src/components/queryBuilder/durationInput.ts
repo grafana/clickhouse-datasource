@@ -83,7 +83,9 @@ export const parseDurationInput = (text: string): ParsedDuration | { error: stri
 
 /** Convert a nanosecond value to the column's stored unit. */
 export const nanosecondsToStoredUnit = (ns: number, unit: TimeUnit): number => {
-  return ns / NS_PER_UNIT[unit];
+  // Parsing "2.01s" gives 2009.9999999999998 ms through binary floating point; keep the 15 significant
+  // digits a double holds exactly so the filter value matches what was typed.
+  return Number((ns / NS_PER_UNIT[unit]).toPrecision(15));
 };
 
 /** Convert a value already in the stored unit back to nanoseconds. */
