@@ -116,6 +116,7 @@ describe('Query Editor', () => {
   // the first click after a fresh page load to time out.
   it('preserves meta.hasTraceTimestampTable on a cold-cache trace ID deep-link (#1918)', async () => {
     const ds = newMockDatasource();
+    ds.fetchColumns = jest.fn(() => Promise.resolve([]));
     // Cold cache: peek returns undefined, async eventually resolves to true.
     jest.spyOn(ds, 'peekTraceTimestampTable').mockReturnValue(undefined);
     jest.spyOn(ds, 'hasTraceTimestampTable').mockResolvedValue(true);
@@ -182,6 +183,7 @@ describe('Query Editor', () => {
     // suffix), otherwise it validates one table while the emitted SQL joins
     // against another.
     const ds = newMockDatasource();
+    ds.fetchColumns = jest.fn(() => Promise.resolve([]));
     jest.spyOn(ds, 'peekTraceTimestampTable').mockReturnValue(undefined);
     const hasSpy = jest.spyOn(ds, 'hasTraceTimestampTable').mockResolvedValue(true);
 

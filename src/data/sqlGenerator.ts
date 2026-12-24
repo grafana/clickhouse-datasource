@@ -1,4 +1,5 @@
 import {
+  AggregateColumn,
   BooleanFilter,
   BuilderMode,
   ColumnHint,
@@ -21,22 +22,23 @@ import { generateMetricsQuery } from './metrics';
 /**
  * Generates a SQL string for the given QueryBuilderOptions
  */
-export const generateSql = (options: QueryBuilderOptions): string => {
+export const generateSql = (options: QueryBuilderOptions, knownColumnNames?: ReadonlySet<string>): string => {
+  const known = getKnownNames(options, knownColumnNames);
   const hasTraceIdFilter = options.meta?.isTraceIdMode && options.meta?.traceId;
   if (options.queryType === QueryType.TimeSeries && options.metric) {
     return generateMetricsQuery(options);
   } else if (options.queryType === QueryType.Traces && hasTraceIdFilter) {
-    return generateTraceIdQuery(options);
+    return generateTraceIdQuery(options, known);
   } else if (options.queryType === QueryType.Traces) {
-    return generateTraceSearchQuery(options);
+    return generateTraceSearchQuery(options, known);
   } else if (options.queryType === QueryType.Logs) {
-    return generateLogsQuery(options);
+    return generateLogsQuery(options, known);
   } else if (options.queryType === QueryType.TimeSeries && options.mode !== BuilderMode.Trend) {
-    return generateSimpleTimeSeriesQuery(options);
+    return generateSimpleTimeSeriesQuery(options, known);
   } else if (options.queryType === QueryType.TimeSeries && options.mode === BuilderMode.Trend) {
-    return generateAggregateTimeSeriesQuery(options);
+    return generateAggregateTimeSeriesQuery(options, known);
   } else if (options.queryType === QueryType.Table) {
-    return generateTableQuery(options);
+    return generateTableQuery(options, known);
   }
 
   return '';
@@ -45,7 +47,7 @@ export const generateSql = (options: QueryBuilderOptions): string => {
 /**
  * Generates trace search query.
  */
-const generateTraceSearchQuery = (options: QueryBuilderOptions): string => {
+const generateTraceSearchQuery = (options: QueryBuilderOptions, known?: ReadonlySet<string>): string => {
   const { database, table } = options;
 
   const queryParts: string[] = [];
@@ -85,13 +87,13 @@ const generateTraceSearchQuery = (options: QueryBuilderOptions): string => {
   queryParts.push('FROM');
   queryParts.push(getTableIdentifier(database, table));
 
-  const filterParts = getFilters(options);
+  const filterParts = getFilters(options, { knownColumns: known });
   if (filterParts) {
     queryParts.push('WHERE');
     queryParts.push(filterParts);
   }
 
-  const orderBy = getOrderBy(options);
+  const orderBy = getOrderBy(options, undefined, known);
   if (orderBy) {
     queryParts.push('ORDER BY');
     queryParts.push(orderBy);
@@ -110,7 +112,7 @@ const generateTraceSearchQuery = (options: QueryBuilderOptions): string => {
  * Column aliases follow this structure:
  * https://grafana.com/docs/grafana/latest/explore/trace-integration/#data-frame-structure
  */
-const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
+const generateTraceIdQuery = (options: QueryBuilderOptions, known?: ReadonlySet<string>): string => {
   const { database, table } = options;
 
   const queryParts: string[] = [];
@@ -301,7 +303,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
   queryParts.push('FROM');
   queryParts.push(getTableIdentifier(database, table));
 
-  const filterParts = getFilters(options);
+  const filterParts = getFilters(options, { knownColumns: known });
 
   if (hasTraceIdFilter || filterParts) {
     queryParts.push('WHERE');
@@ -326,7 +328,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     queryParts.push(filterParts);
   }
 
-  const orderBy = getOrderBy(options);
+  const orderBy = getOrderBy(options, undefined, known);
   if (orderBy) {
     queryParts.push('ORDER BY');
     queryParts.push(orderBy);
@@ -347,7 +349,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
  *
  * note: column order seems to matter as well as alias name
  */
-const generateLogsQuery = (_options: QueryBuilderOptions): string => {
+const generateLogsQuery = (_options: QueryBuilderOptions, known?: ReadonlySet<string>): string => {
   // Copy columns so column aliases can be safely mutated
   const options = { ..._options, columns: _options.columns?.map((c) => ({ ...c })) };
   const { database, table } = options;
@@ -360,50 +362,50 @@ const generateLogsQuery = (_options: QueryBuilderOptions): string => {
   if (logTime !== undefined) {
     // Must be first column in list.
     logTime.alias = logColumnHintsToAlias.get(logTime.hint!);
-    selectParts.push(getColumnIdentifier(logTime));
+    selectParts.push(getColumnIdentifier(logTime, known));
   }
 
   const logMessage = getColumnByHint(options, ColumnHint.LogMessage);
   if (logMessage !== undefined) {
     // Must be second column in list.
     logMessage.alias = logColumnHintsToAlias.get(ColumnHint.LogMessage);
-    selectParts.push(getColumnIdentifier(logMessage));
+    selectParts.push(getColumnIdentifier(logMessage, known));
   }
 
   const logLevel = getColumnByHint(options, ColumnHint.LogLevel);
   if (logLevel !== undefined) {
     // TODO: "severity" should be a number, but "level" can be a string? Perhaps we can check the column type here?
     logLevel.alias = logColumnHintsToAlias.get(ColumnHint.LogLevel);
-    selectParts.push(getColumnIdentifier(logLevel));
+    selectParts.push(getColumnIdentifier(logLevel, known));
   }
 
   const traceId = getColumnByHint(options, ColumnHint.TraceId);
   if (traceId !== undefined) {
     traceId.alias = logColumnHintsToAlias.get(ColumnHint.TraceId);
-    selectParts.push(getColumnIdentifier(traceId));
+    selectParts.push(getColumnIdentifier(traceId, known));
   }
 
   const resourceAttributes = getColumnByHint(options, ColumnHint.ResourceAttributes);
   if (resourceAttributes !== undefined) {
     resourceAttributes.alias = logColumnHintsToAlias.get(ColumnHint.ResourceAttributes);
-    selectParts.push(getColumnIdentifier(resourceAttributes));
+    selectParts.push(getColumnIdentifier(resourceAttributes, known));
   }
 
   const scopeAttributes = getColumnByHint(options, ColumnHint.ScopeAttributes);
   if (scopeAttributes !== undefined) {
     scopeAttributes.alias = logColumnHintsToAlias.get(ColumnHint.ScopeAttributes);
-    selectParts.push(getColumnIdentifier(scopeAttributes));
+    selectParts.push(getColumnIdentifier(scopeAttributes, known));
   }
 
   const logAttributes = getColumnByHint(options, ColumnHint.LogAttributes);
   if (logAttributes !== undefined) {
     logAttributes.alias = logColumnHintsToAlias.get(ColumnHint.LogAttributes);
-    selectParts.push(getColumnIdentifier(logAttributes));
+    selectParts.push(getColumnIdentifier(logAttributes, known));
   }
 
   options.columns
     ?.filter((c) => c.hint === undefined) // remove specialized columns
-    .forEach((c) => selectParts.push(getColumnIdentifier(c)));
+    .forEach((c) => selectParts.push(getColumnIdentifier(c, known)));
 
   const selectPartsSql = selectParts.join(', ');
 
@@ -425,7 +427,10 @@ const generateLogsQuery = (_options: QueryBuilderOptions): string => {
   // Logs pages are fetched by moving the end of the time range to the oldest loaded row, so the range
   // must keep millisecond precision. The seconds-precision $__fromTime/$__toTime macros would re-cover the
   // whole boundary second on every page and stall infinite scrolling when one second holds more than LIMIT rows.
-  const filterParts = [getFilters(options, { millisecondTimeRange: true }), getLogsMillisecondTimeBound(options)]
+  const filterParts = [
+    getFilters(options, { millisecondTimeRange: true, knownColumns: known }),
+    getLogsMillisecondTimeBound(options),
+  ]
     .filter(Boolean)
     .join(' AND ');
   const hasLogMessageFilter = logMessage && options.meta?.logMessageLike;
@@ -447,7 +452,7 @@ const generateLogsQuery = (_options: QueryBuilderOptions): string => {
   }
 
   const hintsToGroup = new Set([ColumnHint.FilterTime, ColumnHint.Time]);
-  const orderBy = getOrderBy(options, hintsToGroup);
+  const orderBy = getOrderBy(options, hintsToGroup, known);
   if (orderBy) {
     queryParts.push('ORDER BY');
     queryParts.push(orderBy);
@@ -464,7 +469,7 @@ const generateLogsQuery = (_options: QueryBuilderOptions): string => {
 /**
  * Generates a simple time series query. Includes user selected columns.
  */
-const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string => {
+const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions, known?: ReadonlySet<string>): string => {
   // Copy columns so column aliases can be safely mutated
   const options = { ..._options, columns: _options.columns?.map((c) => ({ ...c })) };
   const { database, table } = options;
@@ -476,7 +481,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
   const timeColumn = getColumnByHint(options, ColumnHint.Time) || getColumnByHint(options, ColumnHint.FilterTime);
   if (timeColumn !== undefined) {
     timeColumn.alias = 'time';
-    selectParts.push(getColumnIdentifier(timeColumn));
+    selectParts.push(getColumnIdentifier(timeColumn, known));
     selectNames.add(timeColumn.alias);
   }
 
@@ -484,14 +489,14 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
     (c) => c.hint !== ColumnHint.Time && c.hint !== ColumnHint.FilterTime
   );
   columnsExcludingTimeColumn?.forEach((c) => {
-    selectParts.push(getColumnIdentifier(c));
+    selectParts.push(getColumnIdentifier(c, known));
     selectNames.add(c.alias || c.name);
   });
 
   const aggregateSelectParts: string[] = [];
   options.aggregates?.forEach((agg) => {
     const alias = getAggregateAlias(agg.alias);
-    const name = `${agg.aggregateType}(${agg.column})`;
+    const name = getAggregateExpression(agg, known);
     aggregateSelectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
     selectNames.add(alias || name);
   });
@@ -502,7 +507,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
       return;
     }
 
-    selectParts.push(g);
+    selectParts.push(quoteColumnName(g, known));
   });
 
   // (v3) aggregate selections go AFTER group by
@@ -515,7 +520,7 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
   queryParts.push('FROM');
   queryParts.push(getTableIdentifier(database, table));
 
-  const filterParts = getFilters(options);
+  const filterParts = getFilters(options, { knownColumns: known });
   if (filterParts) {
     queryParts.push('WHERE');
     queryParts.push(filterParts);
@@ -529,12 +534,12 @@ const generateSimpleTimeSeriesQuery = (_options: QueryBuilderOptions): string =>
 
   if ((options.groupBy?.length || 0) > 0) {
     const groupByTime = timeColumn !== undefined ? `, ${timeColumn.alias}` : '';
-    queryParts.push(`${options.groupBy!.join(', ')}${groupByTime}`);
+    queryParts.push(`${options.groupBy!.map((g) => quoteColumnName(g, known)).join(', ')}${groupByTime}`);
   } else if (hasAggregates && timeColumn) {
     queryParts.push(timeColumn.alias!);
   }
 
-  const orderBy = getOrderBy(options);
+  const orderBy = getOrderBy(options, undefined, known);
   if (orderBy) {
     queryParts.push('ORDER BY');
     queryParts.push(orderBy);
@@ -553,7 +558,7 @@ const isDateTime64Type = (type?: string): boolean => stripTypeModifiers(type || 
 /**
  * Generates an aggregate time series query.
  */
-const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string => {
+const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions, known?: ReadonlySet<string>): string => {
   // Copy columns so column aliases can be safely mutated
   const options = { ..._options, columns: _options.columns?.map((c) => ({ ...c })) };
   const { database, table } = options;
@@ -567,14 +572,14 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
     const macro = isDateTime64Type(timeColumn.type) ? '$__timeInterval_ms' : '$__timeInterval';
     timeColumn.name = `${macro}(${timeColumn.name})`;
     timeColumn.alias = 'time';
-    selectParts.push(getColumnIdentifier(timeColumn));
+    selectParts.push(getColumnIdentifier(timeColumn, known));
   }
 
-  options.groupBy?.forEach((g) => selectParts.push(g));
+  options.groupBy?.forEach((g) => selectParts.push(quoteColumnName(g, known)));
 
   options.aggregates?.forEach((agg) => {
     const alias = getAggregateAlias(agg.alias);
-    const name = `${agg.aggregateType}(${agg.column})`;
+    const name = getAggregateExpression(agg, known);
     selectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
   });
 
@@ -585,7 +590,7 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
   queryParts.push('FROM');
   queryParts.push(getTableIdentifier(database, table));
 
-  const filterParts = getFilters(options);
+  const filterParts = getFilters(options, { knownColumns: known });
   if (filterParts) {
     queryParts.push('WHERE');
     queryParts.push(filterParts);
@@ -594,12 +599,12 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
   queryParts.push('GROUP BY');
   if ((options.groupBy?.length || 0) > 0) {
     const groupByTime = timeColumn !== undefined ? `, ${timeColumn.alias}` : '';
-    queryParts.push(`${options.groupBy!.join(', ')}${groupByTime}`);
+    queryParts.push(`${options.groupBy!.map((g) => quoteColumnName(g, known)).join(', ')}${groupByTime}`);
   } else if (timeColumn) {
     queryParts.push(timeColumn.alias!);
   }
 
-  const orderBy = getOrderBy(options);
+  const orderBy = getOrderBy(options, undefined, known);
   if (orderBy) {
     queryParts.push('ORDER BY');
     queryParts.push(orderBy);
@@ -616,7 +621,7 @@ const generateAggregateTimeSeriesQuery = (_options: QueryBuilderOptions): string
 /**
  * Generates a table query.
  */
-const generateTableQuery = (options: QueryBuilderOptions): string => {
+const generateTableQuery = (options: QueryBuilderOptions, known?: ReadonlySet<string>): string => {
   const { database, table } = options;
   const isAggregateMode = options.mode === BuilderMode.Aggregate;
 
@@ -625,14 +630,14 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
   const selectNames = new Set<string>();
 
   options.columns?.forEach((c) => {
-    selectParts.push(getColumnIdentifier(c));
+    selectParts.push(getColumnIdentifier(c, known));
     selectNames.add(c.alias || c.name);
   });
 
   if (isAggregateMode) {
     options.aggregates?.forEach((agg) => {
       const alias = getAggregateAlias(agg.alias);
-      const name = `${agg.aggregateType}(${agg.column})`;
+      const name = getAggregateExpression(agg, known);
       selectParts.push(`${name}${alias ? ` as ${alias}` : ''}`);
       selectNames.add(alias || name);
     });
@@ -655,7 +660,7 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
   queryParts.push('FROM');
   queryParts.push(getTableIdentifier(database, table));
 
-  const filterParts = getFilters(options);
+  const filterParts = getFilters(options, { knownColumns: known });
   if (filterParts) {
     queryParts.push('WHERE');
     queryParts.push(filterParts);
@@ -663,10 +668,10 @@ const generateTableQuery = (options: QueryBuilderOptions): string => {
 
   if (isAggregateMode && (options.groupBy?.length || 0) > 0) {
     queryParts.push('GROUP BY');
-    queryParts.push(options.groupBy!.join(', '));
+    queryParts.push(options.groupBy!.map((g) => quoteColumnName(g, known)).join(', '));
   }
 
-  const orderBy = getOrderBy(options);
+  const orderBy = getOrderBy(options, undefined, known);
   if (orderBy) {
     queryParts.push('ORDER BY');
     queryParts.push(orderBy);
@@ -701,21 +706,8 @@ export const getColumnsByHints = (
   return columns;
 };
 
-const getColumnIdentifier = (col: SelectedColumn): string => {
-  let colName = col.name;
-
-  // allow for functions like count()
-  if (
-    colName.includes('(') ||
-    colName.includes(')') ||
-    colName.includes('"') ||
-    colName.includes('"') ||
-    /\sas\s/i.test(colName)
-  ) {
-    colName = col.name;
-  } else if (colName.includes(' ') || colName.includes(':')) {
-    colName = escapeIdentifier(col.name);
-  }
+const getColumnIdentifier = (col: SelectedColumn, known?: ReadonlySet<string>): string => {
+  const colName = quoteColumnName(col.name, known);
 
   if (col.alias && col.alias !== col.name && escapeIdentifier(col.alias) !== colName) {
     return `${colName} as "${col.alias}"`;
@@ -723,6 +715,56 @@ const getColumnIdentifier = (col: SelectedColumn): string => {
 
   return colName;
 };
+
+/**
+ * The names the generators may quote: the table's columns when the caller knows them, plus the aliases the
+ * column list writes as quoted identifiers (GROUP BY and ORDER BY refer to those). Undefined when no column
+ * list is available, which keeps quoteColumnName on its character rules.
+ */
+const getKnownNames = (
+  options: QueryBuilderOptions,
+  columnNames?: ReadonlySet<string>
+): ReadonlySet<string> | undefined => {
+  if (!columnNames || columnNames.size === 0) {
+    return undefined;
+  }
+
+  const names = new Set(columnNames);
+  options.columns?.forEach((c) => c.alias && names.add(c.alias));
+  return names;
+};
+
+/**
+ * Quotes a column name so ClickHouse reads it as one identifier. This is the one rule for every place a column is
+ * written: the column list, aggregates, WHERE, GROUP BY and ORDER BY.
+ *
+ * With the table's column names (`known`), the rule is exact: a name that is a column is quoted when it is not a
+ * plain identifier (`Revenue - USD`, `Customer's Name`, `Price [USD]`), and anything else is a typed expression
+ * (`bytes / 1024`, `Timestamp::Date`, `x IS NULL`) and is left as written.
+ *
+ * Without it, characters decide, and the rule is conservative: a function call, a quoted name, a map access such
+ * as a['k'], a list, a cast (`::`), an operator between spaces such as `bytes / 1024`, DISTINCT and an `as` alias
+ * are left as written, and a name with whitespace or a colon is quoted.
+ */
+const quoteColumnName = (name: string, known?: ReadonlySet<string>): string => {
+  if (known) {
+    return known.has(name) && !/^[A-Za-z_][\w.]*$/.test(name) ? escapeIdentifier(name) : name;
+  }
+
+  if (
+    /[()"'`[\],]/.test(name) ||
+    name.includes('::') ||
+    /\sas\s/i.test(name) ||
+    /\s[-+*/%=<>|!&^]+\s/.test(name) ||
+    /^distinct\s/i.test(name)
+  ) {
+    return name;
+  }
+  return /[\s:]/.test(name) ? escapeIdentifier(name) : name;
+};
+
+const getAggregateExpression = (agg: AggregateColumn, known?: ReadonlySet<string>): string =>
+  `${agg.aggregateType}(${quoteColumnName(agg.column, known)})`;
 
 export const getTableIdentifier = (database: string, table: string): string => {
   const sep = !database || !table ? '' : '.';
@@ -825,13 +867,36 @@ const concatQueryParts = (parts: readonly string[]): string => {
 };
 
 /**
+ * Writes an ORDER BY name the way the SELECT list writes it: an aggregate alias through getAggregateAlias, an
+ * aggregate without an alias as its expression, and anything else through quoteColumnName.
+ */
+const getOrderByIdentifier = (options: QueryBuilderOptions, name: string, known?: ReadonlySet<string>): string => {
+  const aggregates = options.aggregates || [];
+  const byAlias = aggregates.find((a) => a.alias && a.alias === name);
+  if (byAlias) {
+    return getAggregateAlias(byAlias.alias);
+  }
+
+  const byExpression = aggregates.find((a) => `${a.aggregateType}(${a.column})` === name);
+  if (byExpression) {
+    return getAggregateExpression(byExpression, known);
+  }
+
+  return quoteColumnName(name, known);
+};
+
+/**
  * Returns the order by list, excluding the "ORDER BY" keyword.
  * If `hintsToGroup` is specified, orderBy columns with hints found in the Set will be grouped together.
  * e.g. when `hintsToGroup` equals Set([ColumnHint.FilterTime, ColumnHint.Time]),
  * result will be: "(TimestampTime, Timestamp) DESC, SeverityText ASC",
  * instead of: "TimestampTime DESC, Timestamp DESC, SeverityText ASC"
  */
-const getOrderBy = (options: QueryBuilderOptions, hintsToGroup?: Set<ColumnHint>): string => {
+const getOrderBy = (
+  options: QueryBuilderOptions,
+  hintsToGroup?: Set<ColumnHint>,
+  known?: ReadonlySet<string>
+): string => {
   const orderByParts: string[] = [];
 
   const hintGroup: { columns: string[]; dir?: OrderByDirection; insertIndex?: number } = { columns: [] };
@@ -849,6 +914,8 @@ const getOrderBy = (options: QueryBuilderOptions, hintsToGroup?: Set<ColumnHint>
       if (!colName) {
         return;
       }
+
+      colName = getOrderByIdentifier(options, colName, known);
 
       const inHintGroup = o.hint && hintsToGroup?.has(o.hint);
 
@@ -900,7 +967,10 @@ const getLimit = (limit?: number | undefined): string => {
 /**
  * Returns the filters in the WHERE clause, excluding the "WHERE" keyword
  */
-export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTimeRange?: boolean } = {}): string => {
+export const getFilters = (
+  options: QueryBuilderOptions,
+  flags: { millisecondTimeRange?: boolean; knownColumns?: ReadonlySet<string> } = {}
+): string => {
   const filters = options.filters || [];
   const builtFilters: string[] = [];
 
@@ -920,7 +990,7 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
     }
 
     if (filter.mapKey && type.startsWith('Map')) {
-      column += `['${filter.mapKey}']`;
+      column = `${quoteColumnName(column, flags.knownColumns)}['${filter.mapKey}']`;
       // Extract the value type from Map(KeyType, ValueType)
       const valueType = type.match(/Map\(\s*.+\s*,\s*(.+)\s*\)/)?.[1]?.trim() || 'String';
       type = valueType;
@@ -932,6 +1002,8 @@ export const getFilters = (options: QueryBuilderOptions, flags: { millisecondTim
       column = buildJSONPathAccess(column, filter.mapKey);
       // Update type so filter value generation routes through the string-aware branches.
       type = 'String';
+    } else {
+      column = quoteColumnName(column, flags.knownColumns);
     }
 
     filterParts.push(column);
