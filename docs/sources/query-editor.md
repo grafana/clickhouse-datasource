@@ -423,6 +423,18 @@ Usage notes:
 - The first point of each series, and any point where a counter resets, is returned as `nan`.
 - Only one statement macro can be used per query, and it must be at the top level of the statement rather than inside a subquery. Text before the macro, such as a `WITH` clause, is preserved.
 
+## ClickHouse query metadata
+
+The data source adds query metadata to the first response frame when these values are available.
+
+- `meta.custom.queryId` holds the ClickHouse query ID for correlation with server logs. Over the native protocol, the data source assigns the ID and includes it once it has fully consumed the result. Over HTTP, it reads the ID from the ClickHouse response header and can include it even when Grafana's frame row limit is reached. A proxy that strips the header makes the ID unavailable. The HTTP driver can accept a truncated response as normal end of stream, so the ID alone cannot confirm that Grafana received all the rows.
+- **ClickHouse read rows** in `meta.stats` sums the server's source-row read increments over the native protocol. An aggregate can read many rows and return just one.
+- **ClickHouse read bytes** in `meta.stats` sums the server's read-byte increments over the native protocol. This is ClickHouse's read accounting. Network traffic, physical disk I/O, and the size of the result are separate measurements.
+
+The counters cover the work ClickHouse reports for the completed native attempt on that connection. The data source includes them after it reads all result sets to the end and closes the result successfully without cancellation. They use the numeric representation of Grafana frame statistics, which can round integers above 2⁵³. A reported zero is included. The counters are absent when no progress packets arrive, when Grafana stops at its frame row limit without observing the end of the result, or when using HTTP. Server elapsed time is omitted.
+
+The data source attaches this metadata to responses with frames and no reported query error. An empty table frame can still carry it. These observations are available after execution and do not enforce a query budget.
+
 ## Next steps
 
 - [ClickHouse template variables](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/template-variables/): Use variables in dashboards and queries.

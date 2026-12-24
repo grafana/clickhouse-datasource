@@ -384,7 +384,7 @@ func (h *Clickhouse) Connect(
 		// proceed
 	}
 
-	db := clickhouse.OpenDB(opts)
+	db := sql.OpenDB(statsConnector{Connector: clickhouse.Connector(opts), protocol: opts.Protocol})
 
 	// Set connection pool settings
 	db.SetConnMaxLifetime(time.Duration(settings.ConnMaxLifetime) * time.Minute)
@@ -653,6 +653,10 @@ func (h *Clickhouse) MutateQuery(ctx context.Context, req backend.DataQuery) (co
 	))
 
 	defer span.End()
+
+	if stats, _ := ctx.Value(requestStatsKey{}).(map[string]*queryStats); stats[req.RefID] != nil {
+		ctx = context.WithValue(ctx, queryStatsKey{}, stats[req.RefID])
+	}
 
 	comments := make([]string, 0, 4)
 
