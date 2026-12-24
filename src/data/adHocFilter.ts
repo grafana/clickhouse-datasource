@@ -1,7 +1,7 @@
 import { AdHocVariableFilter } from '@grafana/data';
 import { Lexer } from 'ch-parser/lexer';
 import { TokenType } from 'ch-parser/types';
-import { getTable } from './ast';
+import { getAdHocFilterTables, getTable } from './ast';
 import { buildJSONPathAccess, parseJSONAdhocKey, quoteColumnIfUnsafe } from './jsonPath';
 
 // OTel-standard Map columns. Retained as a fallback so behavior does not
@@ -57,6 +57,17 @@ interface FilterScope {
   table: string;
   // Leave out a filter whose key names another table.
   tableQualifiedKeys: boolean;
+  requireColumn?: boolean;
+}
+
+type ResolvedFilter = { filter: AdHocVariableFilter; expression: string };
+
+function warnIfInvalid(filter: AdHocVariableFilter): boolean {
+  const valid = isValid(filter);
+  if (!valid) {
+    console.warn('Invalid adhoc filter will be ignored:', filter);
+  }
+  return valid;
 }
 
 export class AdHocFilter {
@@ -112,12 +123,11 @@ export class AdHocFilter {
   }
 
   /**
-   * The table the filters of `sql` are keyed to, or '' when there is none. An
-   * explicit target set via setTargetTableFromQuery (the tag-source path) takes
-   * precedence over the table the query reads.
+   * The tables to describe before resolving the filters for `sql`.
    */
-  resolveTargetTable(sql: string): string {
-    return this._targetTable !== '' ? this._targetTable : getTable(sql);
+  resolveTargetTables(sql: string): string[] {
+    const target = this.targetsFor(sql);
+    return 'reason' in target ? [] : target.tables;
   }
 
   /**
@@ -148,31 +158,39 @@ export class AdHocFilter {
 
   /**
    * Append the ad-hoc filters to `sql` as an `additional_table_filters`
-   * setting on the query's table. With `tableQualifiedKeys`, a filter applies
-   * only to the table its key names. A filter on a column the table is known
-   * not to have is left out.
+   * setting on the query's tables. A UNION takes a filter only when the filter
+   * resolves against the columns of every branch's table.
    */
   apply(sql: string, adHocFilters: AdHocVariableFilter[], useJSON = false, tableQualifiedKeys = true): string {
     if (sql === '' || !adHocFilters || adHocFilters.length === 0) {
       return sql;
     }
 
-    const scope = this.scopeFor(sql, tableQualifiedKeys);
-    if ('reason' in scope) {
+    const scopes = this.scopesFor(sql, tableQualifiedKeys);
+    if ('reason' in scopes) {
       return sql;
     }
 
-    const filters = this.renderFilters(adHocFilters, useJSON, scope);
+    const resolved = adHocFilters.filter(warnIfInvalid).flatMap((filter) => {
+      const result = this.resolveAcrossScopes(filter, useJSON, scopes);
+      return 'reason' in result ? [] : [{ filter, expressions: result.expressions }];
+    });
 
-    if (filters === '') {
+    if (resolved.length === 0) {
       return sql;
     }
+    const tableFilters = scopes.map(({ table }, i) => {
+      const filters = this.renderResolvedFilters(
+        resolved.map(({ filter, expressions }) => ({ filter, expression: expressions[i] }))
+      );
+      return `'${table.replace(/['\\]/g, '\\$&')}' : '${filters}'`;
+    });
     // Drop the statement terminator first, or the settings clause lands after
     // `;` and ClickHouse rejects the query as multiple statements.
     sql = stripStatementTerminator(sql);
     // Append on a new line so a trailing line comment (`-- ...`) cannot swallow
     // the settings clause and silently drop the filter.
-    return `${sql}\nsettings additional_table_filters={'${scope.table}' : '${filters}'}`;
+    return `${sql}\nsettings additional_table_filters={${tableFilters.join(', ')}}`;
   }
 
   /**
@@ -185,29 +203,37 @@ export class AdHocFilter {
     useJSON = false,
     tableQualifiedKeys = true
   ): FilterApplicability[] {
-    const scope = this.scopeFor(sql, tableQualifiedKeys);
+    const scopes = this.scopesFor(sql, tableQualifiedKeys);
     return adHocFilters.map((filter) => {
-      if ('reason' in scope) {
-        return { applies: false, reason: scope.reason };
+      if ('reason' in scopes) {
+        return { applies: false, reason: scopes.reason };
       }
       if (!isValid(filter)) {
         return { applies: false, reason: 'The filter is incomplete or uses an unsupported operator.' };
       }
-      const resolved = this.resolve(filter, useJSON, scope);
+      const resolved = this.resolveAcrossScopes(filter, useJSON, scopes);
       return 'reason' in resolved ? { applies: false, reason: resolved.reason } : { applies: true };
     });
   }
 
   // Where the filters of `sql` go, or why they go nowhere.
-  private scopeFor(sql: string, tableQualifiedKeys: boolean): FilterScope | { reason: string } {
+  private targetsFor(sql: string): { tables: string[]; union: boolean } | { reason: string } {
     // Resolve the target table for THIS query. A single AdHocFilter is shared
     // across panels, so a query-derived target is intentionally not cached back
     // onto the instance: caching it would let the first panel to render decide
     // the table for every later panel.
-    const explicitTarget = this._targetTable !== '';
-    const targetTable = this.resolveTargetTable(sql);
-
-    if (targetTable === '') {
+    const target = getAdHocFilterTables(sql);
+    const explicitTable = this._targetTable;
+    if (target.union) {
+      if (target.tables.length === 0) {
+        return { reason: 'The tables for all branches of the query could not be resolved.' };
+      }
+      if (explicitTable && target.tables.some((table) => table !== explicitTable)) {
+        return { reason: `Ad hoc filters apply to ${explicitTable}, which is not the target of every UNION branch.` };
+      }
+      return target;
+    }
+    if (!explicitTable && target.tables.length === 0) {
       return { reason: 'The query does not read a single table, so ad hoc filters are not added to it.' };
     }
 
@@ -217,11 +243,44 @@ export class AdHocFilter {
     // negatives for non-ASCII or spaced names. Quoting is stripped first (e.g.
     // "default"."table" or `default`.`table`) and the name is regex-escaped so a
     // name with regex metacharacters (e.g. `a[b`) neither throws nor mismatches.
-    if (explicitTarget && !sql.replace(/["`]/g, '').match(new RegExp(`.*\\b${escapeRegExp(targetTable)}\\b.*`, 'gi'))) {
-      return { reason: `The query does not read ${targetTable}, the table ad hoc filters apply to.` };
+    if (explicitTable) {
+      if (!sql.replace(/["`]/g, '').match(new RegExp(`.*\\b${escapeRegExp(explicitTable)}\\b.*`, 'gi'))) {
+        return { reason: `The query does not read ${explicitTable}, the table ad hoc filters apply to.` };
+      }
+      return { tables: [explicitTable], union: false };
     }
 
-    return { table: targetTable, tableQualifiedKeys };
+    return target;
+  }
+
+  private scopesFor(sql: string, tableQualifiedKeys: boolean): FilterScope[] | { reason: string } {
+    const target = this.targetsFor(sql);
+    if ('reason' in target) {
+      return target;
+    }
+    if (target.union) {
+      const unknown = target.tables.find((table) => !this.hasTableColumns(table));
+      if (unknown !== undefined) {
+        return { reason: `The columns of ${unknown} could not be resolved for the UNION.` };
+      }
+    }
+    return target.tables.map((table) => ({ table, tableQualifiedKeys, requireColumn: target.union }));
+  }
+
+  private resolveAcrossScopes(
+    filter: AdHocVariableFilter,
+    useJSON: boolean,
+    scopes: FilterScope[]
+  ): { expressions: string[] } | { reason: string } {
+    const expressions = [];
+    for (const scope of scopes) {
+      const resolved = this.resolve(filter, useJSON, scope);
+      if ('reason' in resolved) {
+        return resolved;
+      }
+      expressions.push(resolved.expression);
+    }
+    return { expressions };
   }
 
   private renderFilters(
@@ -234,19 +293,15 @@ export class AdHocFilter {
       return '';
     }
 
-    const rendered = adHocFilters
-      .filter((filter: AdHocVariableFilter) => {
-        const valid = isValid(filter);
-        if (!valid) {
-          console.warn('Invalid adhoc filter will be ignored:', filter);
-        }
-        return valid;
-      })
-      .flatMap((filter) => {
-        const resolved = this.resolve(filter, useJSON, scope, tableQualified);
-        return 'expression' in resolved ? [{ filter, expression: resolved.expression }] : [];
-      });
+    const rendered = adHocFilters.filter(warnIfInvalid).flatMap((filter) => {
+      const resolved = this.resolve(filter, useJSON, scope, tableQualified);
+      return 'expression' in resolved ? [{ filter, expression: resolved.expression }] : [];
+    });
 
+    return this.renderResolvedFilters(rendered);
+  }
+
+  private renderResolvedFilters(rendered: ResolvedFilter[]): string {
     return rendered
       .map(({ filter: f, expression }, i) => {
         const value = escapeValueBasedOnOperator(f.value, f.operator, f.values);
@@ -274,6 +329,9 @@ export class AdHocFilter {
     }
     const columns = this._tableColumns.get(scope.table);
     const column = keyColumn(filter.key, this._mapColumns, tableQualified);
+    if (scope.requireColumn && column === undefined) {
+      return { reason: `The filter column could not be resolved for ${scope.table}.` };
+    }
     if (columns && column !== undefined && !hasColumn(columns, column)) {
       return { reason: `${scope.table} has no column ${column}.` };
     }

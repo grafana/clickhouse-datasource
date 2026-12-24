@@ -1,5 +1,6 @@
 import { parse, Statement, SelectFromStatement, astMapper, ExprRef } from 'pgsql-ast-parser';
 import { FromQueryNode, parseSelect, SelectQueryNode } from 'ch-parser/parser';
+import { splitTopLevelUnion } from 'ch-parser/spans';
 
 interface ReplacePart {
   startIndex: number;
@@ -187,9 +188,6 @@ function firstPhysicalTable(
   outerScope: Map<string, SelectQueryNode> = new Map(),
   resolving: Set<SelectQueryNode> = new Set()
 ): string | undefined {
-  // A top-level UNION / INTERSECT / EXCEPT combines several tables; single-table
-  // targeting is not meaningful, so resolve to no table. Per-branch keying is a
-  // follow-up.
   if (node.hasSetOperation) {
     return undefined;
   }
@@ -238,6 +236,45 @@ export function getTable(sql: string): string {
     return '';
   }
   return firstPhysicalTable(root) ?? '';
+}
+
+export function getAdHocFilterTables(sql: string): { tables: string[]; union: boolean } {
+  const root = parseSelect(sql);
+  if (root && !root.hasSetOperation) {
+    const table = firstPhysicalTable(root);
+    return { tables: table ? [table] : [], union: false };
+  }
+
+  return { tables: [...new Set(getUnionTables(sql))], union: true };
+}
+
+function getUnionTables(sql: string): string[] | undefined {
+  const branches = splitTopLevelUnion(sql);
+  if (branches.length === 0) {
+    return undefined;
+  }
+  const tables: string[] = [];
+  for (const branch of branches) {
+    const node = parseSelect(branch);
+    // WITH aliases can be visible across branches depending on ClickHouse settings.
+    if (node?.withAliases?.size) {
+      return undefined;
+    }
+    if (!node || node.hasSetOperation) {
+      const nested = getUnionTables(branch);
+      if (!nested) {
+        return undefined;
+      }
+      tables.push(...nested);
+      continue;
+    }
+    const table = firstPhysicalTable(node);
+    if (!table) {
+      return undefined;
+    }
+    tables.push(table);
+  }
+  return tables;
 }
 
 export function getFields(sql: string): string[] {
