@@ -4,6 +4,12 @@ import { QueryType } from '../../../src/types/queryBuilder';
 import { FIXTURE_FROM_ISO, FIXTURE_TO_ISO, skipFixtureTestsOnCloud } from '../helpers/env';
 import { exploreUrl } from '../helpers/explore';
 import { pickBuilderSelect, switchToBuilderMode } from '../helpers/builder';
+import {
+  firstQueryFromBody,
+  LOGS_PANEL_LOCATORS,
+  openFirstLogRowDetails,
+  waitForNextQueryRequestBody,
+} from '../helpers/logDetails';
 import { waitForQueryDataResponseWithBody } from '../helpers/queryResponse';
 import { runQuery, runSqlAndGetBody } from '../helpers/sqlEditor';
 
@@ -14,34 +20,9 @@ import { runQuery, runSqlAndGetBody } from '../helpers/sqlEditor';
 // queryHasFilter exhaustively at the JS level. Only E2E can confirm the
 // integration boundary: clicking the +/- "Filter for/out value" buttons in
 // Grafana's Logs panel reaches the plugin, and the mutated query (with
-// regenerated rawSql) reaches the next /api/ds/query request.
-//
-// Two structurally different DOMs:
-//   * Legacy panel (Grafana ≤12.2 with newLogsPanel off): each row is a <tr>
-//     containing a button with aria-label "See log details" that toggles the
-//     row's details inline.
-//   * New panel (Grafana ≥12.4, newLogsPanel GA + default true): each row is
-//     a <div> with no implicit role; details are opened from a per-row kebab
-//     IconButton with aria-label "Log menu" whose dropdown contains a
-//     "Show log details" / "Hide log details" menu item.
-//
-// `openFirstLogRowDetails` below probes for the legacy row first and falls
-// back to the new-panel flow.
+// regenerated rawSql) reaches the next /api/ds/query request. The expanded-row
+// helpers in ../helpers/logDetails.ts cover both Logs panel DOMs.
 // ---------------------------------------------------------------------------
-
-const LOGS_PANEL_LOCATORS = {
-  // Legacy <tr> row in LogRows: aria-label begins "See log details".
-  legacyRowAriaLabel: /^See log details/i,
-  // New panel per-row kebab IconButton (LogLineMenu.tsx): aria-label "Log menu".
-  newPanelMenuLabel: /^Log menu$/i,
-  // New panel dropdown item label (LogLineMenu.tsx); the fallback string in
-  // the i18n call is "Show log details" when details are hidden.
-  newPanelShowDetailsLabel: /^Show log details$/i,
-  // Aria-label rendered on the + "Filter for value" IconButton in the
-  // expanded details. Grafana scopes this by refId ("in query A") so we
-  // match by substring. Same text in both panels.
-  filterForLabel: /Filter for value/i,
-};
 
 /**
  * After switchToBuilderMode(page, QueryType.Logs), drive the database/table
@@ -71,35 +52,6 @@ async function runQueryAndExpandFirstLogRow(page: Page, explorePage: ExplorePage
 }
 
 /**
- * Open the first rendered log row's details so the +/- "Filter for/out value"
- * buttons appear. Works on both panels: probes the legacy <tr> first (cheap
- * if present), falls back to the new panel/LogList flow (kebab → menu item).
- */
-async function openFirstLogRowDetails(page: Page) {
-  await page.waitForLoadState('networkidle').catch(() => {});
-
-  const legacyRow = page.getByRole('row', { name: LOGS_PANEL_LOCATORS.legacyRowAriaLabel }).first();
-
-  if (await legacyRow.isVisible({ timeout: 2000 }).catch(() => false)) {
-    const detailsButton = legacyRow.getByRole('button', { name: 'See log details' });
-    await expect(detailsButton).toBeVisible();
-    const expanded = (await detailsButton.getAttribute('aria-expanded')) === 'true';
-    if (!expanded) {
-      await detailsButton.click();
-    }
-    return;
-  }
-
-  // New panel/LogList (Grafana ≥12.4, newLogsPanel GA + default on).
-  const firstLogMenu = page.getByRole('button', { name: LOGS_PANEL_LOCATORS.newPanelMenuLabel }).first();
-  await expect(firstLogMenu).toBeVisible();
-  await firstLogMenu.click();
-  const showDetails = page.getByRole('menuitem', { name: LOGS_PANEL_LOCATORS.newPanelShowDetailsLabel });
-  await expect(showDetails).toBeVisible();
-  await showDetails.click();
-}
-
-/**
  * Builder-mode helper: open details and wait for the +/- buttons to render
  * before the test starts asserting on them.
  */
@@ -118,45 +70,6 @@ async function expandFirstLogRow(page: Page) {
  */
 function filterForButton(page: Page): Locator {
   return page.getByRole('button', { name: LOGS_PANEL_LOCATORS.filterForLabel }).first();
-}
-
-// Minimal typed view of the /api/ds/query request body the tests drill into.
-// Filters are kept as loose records because the plugin emits several filter
-// shapes (key/operator/value plus optional hint) and the tests probe them
-// field by field.
-interface QueryRequestQuery {
-  editorType?: string;
-  rawSql?: string;
-  builderOptions?: {
-    filters?: Array<Record<string, unknown>>;
-  };
-}
-
-interface QueryRequestBody {
-  queries?: QueryRequestQuery[];
-}
-
-/**
- * Wait for the next /api/ds/query POST request AND its response, returning
- * the parsed request body.
- *
- * The request body directly verifies the plugin's toggleQueryFilter output
- * (filters[] mutation + rawSql regeneration). Awaiting the response too
- * ensures the panel has had a chance to start re-rendering before subsequent
- * interactions try to read the new state.
- */
-async function waitForNextQueryRequestBody(page: Page): Promise<QueryRequestBody> {
-  const requestPromise = page.waitForRequest((r) => r.url().includes('/api/ds/query') && r.method() === 'POST');
-  const responsePromise = page.waitForResponse(
-    (r) => r.url().includes('/api/ds/query') && r.request().method() === 'POST' && r.ok()
-  );
-  const [req] = await Promise.all([requestPromise, responsePromise]);
-  return JSON.parse(req.postData() || '{}') as QueryRequestBody;
-}
-
-function firstQueryFromBody(body: QueryRequestBody): QueryRequestQuery | undefined {
-  const queries = body?.queries;
-  return Array.isArray(queries) ? queries[0] : undefined;
 }
 
 // ---------------------------------------------------------------------------

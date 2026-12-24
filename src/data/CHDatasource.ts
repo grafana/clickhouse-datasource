@@ -91,6 +91,8 @@ import {
   getColumnByHint,
   getTableIdentifier,
   isStringType,
+  literalFilterValue,
+  literalLikeFilterValue,
   logAliasToColumnHints,
   escapeCHStringLiteral,
 } from './sqlGenerator';
@@ -259,7 +261,15 @@ function resolveFilterColumn(
   };
 }
 
-/** Build a filter object from resolved column info. */
+/**
+ * Whether a filter value matches a value of a log line: the literal that literalFilterValue makes of
+ * it, or the value itself, which filters saved before values were quoted hold.
+ */
+function matchesLogValue(filterValue: unknown, value: string): boolean {
+  return String(filterValue) === literalFilterValue(value) || String(filterValue) === value;
+}
+
+/** Build a filter object from resolved column info, for a value of a log line. */
 function buildFilter(resolved: ResolvedColumn, operator: StringFilter['operator'], value: string): Filter {
   return {
     condition: 'AND',
@@ -272,7 +282,7 @@ function buildFilter(resolved: ResolvedColumn, operator: StringFilter['operator'
     type: resolved.hasMapKey ? (resolved.columnType.startsWith('JSON') ? 'JSON' : 'Map(String, String)') : 'string',
     filterType: 'custom',
     operator,
-    value,
+    value: literalFilterValue(value),
   };
 }
 
@@ -943,7 +953,7 @@ export class Datasource
           !(
             (filterMatchesColumn(f, resolved) &&
               'value' in f &&
-              f.value === actionValue &&
+              matchesLogValue(f.value, actionValue) &&
               (f.operator === FilterOperator.IsAnything || f.operator === FilterOperator.NotEquals)) ||
             (filterMatchesColumn(f, resolved) &&
               (f.operator === FilterOperator.IsAnything || f.operator === FilterOperator.Equals))
@@ -958,7 +968,7 @@ export class Datasource
         filterType: 'custom',
         type: 'string',
         operator: FilterOperator.ILike,
-        value: actionValue,
+        value: literalLikeFilterValue(actionValue),
       });
     } else if (action.type === 'ADD_STRING_FILTER_OUT') {
       nextFilters.push({
@@ -967,7 +977,7 @@ export class Datasource
         filterType: 'custom',
         type: 'string',
         operator: FilterOperator.NotILike,
-        value: actionValue,
+        value: literalLikeFilterValue(actionValue),
       });
     }
 
@@ -1000,7 +1010,7 @@ export class Datasource
         filterMatchesColumn(f, resolved) &&
         f.operator === FilterOperator.Equals &&
         'value' in f &&
-        String(f.value) === value
+        matchesLogValue(f.value, value)
     );
   }
 
@@ -1026,7 +1036,10 @@ export class Datasource
     // Check if the exact filter already exists (toggle off)
     const exactMatchIndex = nextFilters.findIndex(
       (f) =>
-        filterMatchesColumn(f, resolved) && f.operator === targetOperator && 'value' in f && String(f.value) === value
+        filterMatchesColumn(f, resolved) &&
+        f.operator === targetOperator &&
+        'value' in f &&
+        matchesLogValue(f.value, value)
     );
 
     if (exactMatchIndex !== -1) {
@@ -1056,7 +1069,7 @@ export class Datasource
               filterMatchesColumn(f, resolved) &&
               f.operator === oppositeOperator &&
               'value' in f &&
-              String(f.value) === value
+              matchesLogValue(f.value, value)
             )
         );
       }
@@ -3044,7 +3057,7 @@ export class Datasource
             filterType: 'custom',
             key: mapName,
             mapKey: keyName,
-            value: String(c.value),
+            value: literalFilterValue(String(c.value)),
             type: mapColumnType,
             condition: 'AND',
           };
@@ -3055,7 +3068,8 @@ export class Datasource
         operator: FilterOperator.Equals,
         filterType: 'custom',
         key: c.name,
-        value: c.value,
+        // A string is data, so it is matched as text (see literalFilterValue); a number stays a number.
+        value: typeof c.value === 'string' ? literalFilterValue(c.value) : c.value,
         type: 'string',
         condition: 'AND',
       };

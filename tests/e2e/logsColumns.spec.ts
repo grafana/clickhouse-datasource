@@ -2,6 +2,12 @@ import { expect, test, ExplorePage } from '@grafana/plugin-e2e';
 import { Page } from '@playwright/test';
 import { createTestDataSources, deleteTestDataSources, TestDataSource } from './helpers/datasources';
 import { DATASOURCE_UID } from './helpers/env';
+import {
+  filterButtonForField,
+  firstQueryFromBody,
+  openFirstLogRowDetails,
+  waitForNextQueryRequestBody,
+} from './helpers/logDetails';
 
 // E2E guard for the logs "Columns" datasource setting (HDX-5008).
 //
@@ -184,57 +190,6 @@ async function runCompactLogsQuery(page: Page, explorePage: ExplorePage) {
   return { getBody };
 }
 
-// ---------------------------------------------------------------------------
-// The expanded-row helpers below are the version-agnostic pattern from
-// toggleableFilters.spec.ts (proven across the CI Grafana matrix). Two
-// structurally different logs-panel DOMs exist (legacy <tr> rows vs the new
-// LogList <div> rows), so `openFirstLogRowDetails` probes both.
-// ---------------------------------------------------------------------------
-
-const LOGS_PANEL_LOCATORS = {
-  legacyRowAriaLabel: /^See log details/i,
-  newPanelMenuLabel: /^Log menu$/i,
-  newPanelShowDetailsLabel: /^Show log details$/i,
-  filterForLabel: /Filter for value/i,
-};
-
-async function openFirstLogRowDetails(page: Page) {
-  await page.waitForLoadState('networkidle').catch(() => {});
-
-  const legacyRow = page.getByRole('row', { name: LOGS_PANEL_LOCATORS.legacyRowAriaLabel }).first();
-  if (await legacyRow.isVisible({ timeout: 2000 }).catch(() => false)) {
-    const detailsButton = legacyRow.getByRole('button', { name: 'See log details' });
-    await expect(detailsButton).toBeVisible();
-    const expanded = (await detailsButton.getAttribute('aria-expanded')) === 'true';
-    if (!expanded) {
-      await detailsButton.click();
-    }
-    return;
-  }
-
-  // New panel/LogList (Grafana >=12.4, newLogsPanel GA + default on).
-  const firstLogMenu = page.getByRole('button', { name: LOGS_PANEL_LOCATORS.newPanelMenuLabel }).first();
-  await expect(firstLogMenu).toBeVisible();
-  await firstLogMenu.click();
-  const showDetails = page.getByRole('menuitem', { name: LOGS_PANEL_LOCATORS.newPanelShowDetailsLabel });
-  await expect(showDetails).toBeVisible();
-  await showDetails.click();
-}
-
-// The + "Filter for value" button that sits on the expanded-row line for a
-// specific detail field. `openFirstLogRowDetails` exposes several such buttons
-// (one per filterable field); scope to the closest ancestor of the field name
-// that also contains a Filter-for button so we click the folded column's row,
-// not another field's. Element-agnostic (works for both the <tr> and <div>
-// panel DOMs).
-function filterForButtonForField(page: Page, fieldName: string) {
-  return page
-    .getByText(fieldName, { exact: true })
-    .locator('xpath=ancestor-or-self::*[.//button[contains(@aria-label, "Filter for value")]][1]')
-    .getByRole('button', { name: LOGS_PANEL_LOCATORS.filterForLabel })
-    .first();
-}
-
 // The value beside a field name in the expanded row, for both the <tr> and <div> panel DOMs.
 function detailsFieldValue(page: Page, fieldName: string, value: string) {
   return page
@@ -242,20 +197,6 @@ function detailsFieldValue(page: Page, fieldName: string, value: string) {
     .locator('xpath=following-sibling::*[1]')
     .getByText(value, { exact: true })
     .first();
-}
-
-async function waitForNextQueryRequestBody(page: Page): Promise<any> {
-  const requestPromise = page.waitForRequest((r) => r.url().includes('/api/ds/query') && r.method() === 'POST');
-  const responsePromise = page.waitForResponse(
-    (r) => r.url().includes('/api/ds/query') && r.request().method() === 'POST' && r.ok()
-  );
-  const [req] = await Promise.all([requestPromise, responsePromise]);
-  return JSON.parse(req.postData() || '{}');
-}
-
-function firstQueryFromBody(body: any): any {
-  const queries = body?.queries;
-  return Array.isArray(queries) ? queries[0] : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +254,7 @@ test.describe('Logs Columns datasource setting (HDX-5008)', () => {
       // an alias) precisely so filter-for resolves in both the main and
       // logs-volume queries; the regenerated rawSql is the definitive proof.
       const requestPromise = waitForNextQueryRequestBody(page);
-      await filterForButtonForField(page, c.additionalColumn).click();
+      await filterButtonForField(page, c.additionalColumn, 'for').click();
       const body = await requestPromise;
 
       const q = firstQueryFromBody(body);
@@ -454,7 +395,7 @@ test.describe('Logs Attribute columns datasource setting', () => {
     await expect(page.getByText('attributes.http.status_code', { exact: true })).toHaveCount(0);
 
     const requestPromise = waitForNextQueryRequestBody(page);
-    await filterForButtonForField(page, 'attributes.user_id').click();
+    await filterButtonForField(page, 'attributes.user_id', 'for').click();
     const body = await requestPromise;
 
     const q = firstQueryFromBody(body);
