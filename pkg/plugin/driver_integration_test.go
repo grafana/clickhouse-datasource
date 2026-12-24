@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,6 +179,12 @@ func TestConnect(t *testing.T) {
 		db, err := clickhouse.Connect(ctx, settings, json.RawMessage{})
 		assert.Equal(t, nil, err)
 		assert.Equal(t, 5, db.Stats().MaxOpenConnections)
+	})
+	t.Run("should keep a saved 0 over the Grafana pool defaults", func(t *testing.T) {
+		settings := backend.DataSourceInstanceSettings{JSONData: []byte(fmt.Sprintf(`{ "server": "%s", "port": %s, "username": "%s", "secure": %s, "maxOpenConns": 0 }`, host, port, username, ssl)), DecryptedSecureJSONData: map[string]string{"password": password}}
+		db, err := clickhouse.Connect(ctx, settings, json.RawMessage{})
+		require.NoError(t, err)
+		assert.Equal(t, 0, db.Stats().MaxOpenConnections, "0 means no limit")
 	})
 }
 
@@ -1392,6 +1399,46 @@ func TestHTTPConnectWithHeaders(t *testing.T) {
 		_, err = ds.QueryData(ctx, req)
 
 		assert.Equal(t, nil, err)
+	})
+
+	t.Run("should forward the http headers of each query on a shared pool", func(t *testing.T) {
+		var mu sync.Mutex
+		var seen []string
+		proxy.NonproxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen = append(seen, r.Header.Get("X-Test"))
+			mu.Unlock()
+			r.URL.Scheme = "http"
+			r.URL.Host = fmt.Sprintf("%s:%s", host, port)
+			proxy.ServeHTTP(w, r)
+		})
+		settings := backend.DataSourceInstanceSettings{JSONData: []byte(fmt.Sprintf(`{"server": "localhost", "port": %s, "username": "%s", "protocol": "http", "forwardGrafanaHeaders": true}`, proxyPort, username)), DecryptedSecureJSONData: secure}
+		dsInstance, err := NewDatasource(ctx, settings)
+		require.NoError(t, err)
+		ds, ok := dsInstance.(*Datasource)
+		require.True(t, ok, "instance must be a *Datasource")
+		opens := countPoolOpens(t, ds)
+
+		for _, value := range []string{"first", "second", "first"} {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			resp, err := ds.QueryData(ctx, &backend.QueryDataRequest{
+				PluginContext: backend.PluginContext{DataSourceInstanceSettings: &settings},
+				Headers:       map[string]string{"http_X-Test": value},
+				Queries:       []backend.DataQuery{{RefID: "A", JSON: []byte(`{"rawSql": "SELECT 1"}`)}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, resp.Responses["A"].Error)
+
+			mu.Lock()
+			assert.NotEmpty(t, seen)
+			for _, got := range seen {
+				assert.Equal(t, value, got)
+			}
+			mu.Unlock()
+		}
+		assert.Equal(t, map[poolKey]int{{}: 1}, opens())
 	})
 
 	t.Run("should forward http headers alongside custom http headers", func(t *testing.T) {
