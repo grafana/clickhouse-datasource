@@ -1,7 +1,7 @@
 import { AdHocVariableFilter } from '@grafana/data';
 import { Lexer } from 'ch-parser/lexer';
 import { TokenType } from 'ch-parser/types';
-import { getTable } from './ast';
+import { getSelectAliases, getTable, SelectAlias } from './ast';
 import { buildJSONPathAccess, parseJSONAdhocKey, quoteColumnIfUnsafe } from './jsonPath';
 
 // OTel-standard Map columns. Retained as a fallback so behavior does not
@@ -13,6 +13,11 @@ const DEFAULT_MAP_COLUMNS: ReadonlySet<string> = new Set(['ResourceAttributes', 
 export interface FilterApplicability {
   applies: boolean;
   reason?: string;
+  /**
+   * For a filter that applies, a note on what it tests when the panel may show something else: the
+   * expression of an alias that hides the column of its key, or that column when the alias can't be used.
+   */
+  note?: string;
 }
 
 /**
@@ -46,6 +51,21 @@ export function leftOutFiltersNotice(
     .join(' ');
 }
 
+/**
+ * The notice for a query where some of `adHocFilters` test something other than what the panel
+ * may show: the expression of an alias that hides the column of the same name, or that column when
+ * the alias can't be used. One sentence per filter, or undefined when there is none.
+ */
+export function aliasFilterNotice(
+  adHocFilters: AdHocVariableFilter[],
+  applicability: FilterApplicability[]
+): string | undefined {
+  const sentences = applicability.flatMap((result, i) =>
+    result.applies && result.note ? [`Filter "${filterLabel(adHocFilters[i])}" ${result.note}`] : []
+  );
+  return sentences.length > 0 ? sentences.join(' ') : undefined;
+}
+
 // A filter as the filter bar shows it: `level = info`, or `level =| info, warn` with several values.
 function filterLabel(filter: AdHocVariableFilter): string {
   return `${filter.key} ${filter.operator} ${filter.values?.length ? filter.values.join(', ') : filter.value}`;
@@ -57,6 +77,8 @@ interface FilterScope {
   table: string;
   // Leave out a filter whose key names another table.
   tableQualifiedKeys: boolean;
+  // The aliases the query's SELECT defines over the table.
+  aliases?: ReadonlyMap<string, SelectAlias>;
 }
 
 export class AdHocFilter {
@@ -149,8 +171,9 @@ export class AdHocFilter {
   /**
    * Append the ad-hoc filters to `sql` as an `additional_table_filters`
    * setting on the query's table. With `tableQualifiedKeys`, a filter applies
-   * only to the table its key names. A filter on a column the table is known
-   * not to have is left out.
+   * only to the table its key names. A key that is an alias in the query's
+   * SELECT filters the aliased expression, and a filter on a column the table
+   * is known not to have is left out.
    */
   apply(sql: string, adHocFilters: AdHocVariableFilter[], useJSON = false, tableQualifiedKeys = true): string {
     if (sql === '' || !adHocFilters || adHocFilters.length === 0) {
@@ -194,7 +217,10 @@ export class AdHocFilter {
         return { applies: false, reason: 'The filter is incomplete or uses an unsupported operator.' };
       }
       const resolved = this.resolve(filter, useJSON, scope);
-      return 'reason' in resolved ? { applies: false, reason: resolved.reason } : { applies: true };
+      if ('reason' in resolved) {
+        return { applies: false, reason: resolved.reason };
+      }
+      return resolved.note ? { applies: true, note: resolved.note } : { applies: true };
     });
   }
 
@@ -221,7 +247,12 @@ export class AdHocFilter {
       return { reason: `The query does not read ${targetTable}, the table ad hoc filters apply to.` };
     }
 
-    return { table: targetTable, tableQualifiedKeys };
+    const select = getSelectAliases(sql);
+    return {
+      table: targetTable,
+      tableQualifiedKeys,
+      aliases: select?.table === targetTable ? select.aliases : undefined,
+    };
   }
 
   private renderFilters(
@@ -264,21 +295,76 @@ export class AdHocFilter {
     useJSON: boolean,
     scope?: FilterScope,
     tableQualified = scope?.tableQualifiedKeys ?? true
-  ): { expression: string } | { reason: string } {
+  ): { expression: string; note?: string } | { reason: string } {
     if (!scope) {
       return { expression: escapeKey(filter.key, useJSON, this._mapColumns, tableQualified) };
+    }
+    const columns = this._tableColumns.get(scope.table);
+    // A key the query's SELECT defines as an alias, such as `level` for
+    // `SeverityText AS level`, names a column of the query's result rather than
+    // of the table, so the filter tests the aliased expression instead.
+    const alias = scope.aliases?.get(filter.key);
+    const aliased =
+      alias?.rowValue && !(alias.plainName && alias.names[0]?.join('.') === filter.key) ? alias : undefined;
+    let unusable: string | undefined;
+    if (aliased) {
+      unusable = aliasProblem(aliased, scope.table, columns);
+      if (unusable === undefined) {
+        return aliasFilter(filter.key, aliased, columns);
+      }
     }
     if (scope.tableQualifiedKeys && !appliesToTable(filter.key, scope.table, this._mapColumns)) {
       const table = tablePrefix(filter.key, this._mapColumns);
       return { reason: `The filter is for table ${table}, and the query reads ${scope.table}.` };
     }
-    const columns = this._tableColumns.get(scope.table);
     const column = keyColumn(filter.key, this._mapColumns, tableQualified);
     if (columns && column !== undefined && !hasColumn(columns, column)) {
-      return { reason: `${scope.table} has no column ${column}.` };
+      if (aliased && unusable) {
+        return { reason: `In the query ${filter.key} is ${aliased.expression}, ${unusable}.` };
+      }
+      return {
+        reason: alias
+          ? `In the query ${filter.key} is an aggregate or another expression a table filter cannot test, and ${scope.table} has no column ${column}.`
+          : `${scope.table} has no column ${column}.`,
+      };
     }
-    return { expression: escapeKey(filter.key, useJSON, this._mapColumns, tableQualified) };
+    const expression = escapeKey(filter.key, useJSON, this._mapColumns, tableQualified);
+    // An alias a filter on the table can't use leaves the filter on the column of that name.
+    if (aliased && unusable && columns) {
+      return {
+        expression,
+        note: `tests the column ${filter.key}, because in the query ${filter.key} is ${aliased.expression}, ${unusable}.`,
+      };
+    }
+    return { expression };
   }
+}
+
+// Why the expression of `alias` can't be a filter on `table`, or undefined when it can: the filter
+// runs on the table, so the expression may only read the table's columns.
+function aliasProblem(alias: SelectAlias, table: string, columns: ReadonlySet<string> | undefined): string | undefined {
+  if (alias.readsAlias !== undefined) {
+    return `which reads the alias ${alias.readsAlias}`;
+  }
+  const missing = columns && alias.names.find((path) => !readsColumn(columns, path));
+  return missing ? `and ${table} has no column ${missing.join('.')}` : undefined;
+}
+
+// A filter on `key` through its alias. When the table has a column of that name, the filter tests
+// the expression, as the query does, and the note says so.
+function aliasFilter(
+  key: string,
+  alias: SelectAlias,
+  columns: ReadonlySet<string> | undefined
+): { expression: string; note?: string } {
+  const expression = aliasExpression(alias.expression);
+  if (!columns || !hasColumn(columns, key)) {
+    return { expression };
+  }
+  return {
+    expression,
+    note: `tests the query's ${key}, ${alias.expression}, rather than the column, so a value listed for the column can match nothing.`,
+  };
 }
 
 // Operators Grafana's ad-hoc filter UI can send, plus this plugin's own IN / NOT
@@ -449,6 +535,26 @@ function hasColumn(columns: ReadonlySet<string>, column: string): boolean {
     }
   }
   return [...columns].some((c) => c.startsWith(`${column}.`));
+}
+
+// Whether `path`, a name an expression reads such as ['Body', 'level'], is a column of the table or
+// part of one: a JSON or Tuple column read through a path, or a Nested or dotted column name.
+function readsColumn(columns: ReadonlySet<string>, path: string[]): boolean {
+  for (let length = path.length; length > 0; length--) {
+    if (columns.has(path.slice(0, length).join('.'))) {
+      return true;
+    }
+  }
+  return hasColumn(columns, path.join('.'));
+}
+
+// An aliased expression as the left side of a filter: escaped for the
+// single-quoted filter string, and in parentheses unless it is a column or a
+// Map value, so the filter's operator cannot bind into it.
+function aliasExpression(expression: string): string {
+  const escaped = expression.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const columnOrMapValue = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*(\['(?:[^'\\]|\\.)*'\])?$/;
+  return columnOrMapValue.test(expression) ? escaped : `(${escaped})`;
 }
 
 function escapeKey(
