@@ -11,6 +11,7 @@ import {
   pickerLevelFor,
 } from './CHVariableSupport';
 import { Datasource } from './CHDatasource';
+import { interpolateVariables } from './variableValues';
 import { TableColumn } from 'types/queryBuilder';
 
 const baseQuery = (overrides: Partial<CHVariableQuery> = {}): CHVariableQuery => ({
@@ -425,8 +426,71 @@ describe('CHVariableSupport', () => {
     await firstValueFrom(support.query(request as unknown as DataQueryRequest<CHVariableQuery>));
     expect(datasource.metricFindQuery).toHaveBeenCalledWith(
       'SELECT name FROM t WHERE ns = ${namespace}',
-      expect.objectContaining({ scopedVars })
+      expect.objectContaining({ scopedVars: { ...scopedVars, __searchFilter: { text: '', value: '' } } })
     );
+  });
+
+  describe('__searchFilter', () => {
+    const run = async (scopedVars?: Record<string, unknown>) => {
+      const datasource = buildDatasource();
+      const support = new CHVariableSupport(datasource);
+      const request = {
+        targets: [
+          {
+            refId: 'v',
+            queryType: 'sql' as CHVariableQueryType,
+            rawSql: "SELECT n FROM t WHERE n LIKE '$__searchFilter%'",
+          },
+        ],
+        range: { from: new Date(), to: new Date() },
+        scopedVars,
+      };
+      await firstValueFrom(support.query(request as unknown as DataQueryRequest<CHVariableQuery>));
+      return (datasource.metricFindQuery as jest.Mock).mock.calls[0][1].scopedVars;
+    };
+
+    it('defaults to an empty string when nothing is typed', async () => {
+      expect((await run(undefined)).__searchFilter).toEqual({ text: '', value: '' });
+      expect((await run({})).__searchFilter).toEqual({ text: '', value: '' });
+    });
+
+    it('defaults to an empty string when the typed value is not a string', async () => {
+      expect((await run({ __searchFilter: { text: 'x', value: undefined } })).__searchFilter).toEqual({
+        text: '',
+        value: '',
+      });
+    });
+
+    it('passes typed text through unchanged and keeps other scoped vars', async () => {
+      const scopedVars = await run({
+        ns: { text: 'prod', value: 'prod' },
+        __searchFilter: { text: 'web', value: 'web' },
+      });
+      expect(scopedVars.__searchFilter).toEqual({ text: 'web', value: 'web' });
+      expect(scopedVars.ns).toEqual({ text: 'prod', value: 'prod' });
+    });
+
+    it('leaves quotes and backslashes to the normal escaping path', async () => {
+      const typed = "o'brien \\ %";
+      const scopedVars = await run({ __searchFilter: { text: typed, value: typed } });
+      expect(scopedVars.__searchFilter.value).toBe(typed);
+    });
+
+    // Resolving $__searchFilter, ${__searchFilter} and [[__searchFilter]] is Grafana's
+    // job. This only checks that the default reaches interpolateVariables and that
+    // a typed value is escaped once.
+    it('interpolates the default and escapes a typed value once', async () => {
+      const templateSrv = {
+        replace: (text: string, vars: any, format: (v: unknown) => string) =>
+          text.replace('$__searchFilter', () => format(vars.__searchFilter.value)),
+      };
+      const sql = "SELECT n FROM t WHERE n LIKE '$__searchFilter%'";
+      expect(interpolateVariables(templateSrv as any, sql, await run(undefined))).toBe(
+        "SELECT n FROM t WHERE n LIKE '%'"
+      );
+      const typed = await run({ __searchFilter: { text: "q'\\x", value: "q'\\x" } });
+      expect(interpolateVariables(templateSrv as any, sql, typed)).toBe("SELECT n FROM t WHERE n LIKE 'q\\'\\\\x%'");
+    });
   });
 
   it('resolves a legacy string target', async () => {

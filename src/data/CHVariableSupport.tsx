@@ -327,8 +327,16 @@ export class CHVariableSupport extends CustomVariableSupport<Datasource, CHVaria
     // pluginVersion / refId concerns where they already live. Forward
     // scopedVars so scoped variables and __searchFilter resolve inside
     // variable queries (they reach applyTemplateVariables via runQuery).
+    // __searchFilter is only set once the user types in the dropdown, so
+    // default it to an empty string; otherwise the macro would stay in the
+    // SQL as literal text. The value is escaped for a string literal by
+    // formatVariableValue when the query is interpolated, so it is not
+    // escaped here.
+    const typed = request.scopedVars?.__searchFilter?.value;
+    const searchFilter = typeof typed === 'string' ? typed : '';
+    const scopedVars = { ...request.scopedVars, __searchFilter: { text: searchFilter, value: searchFilter } };
     const promise = this.datasource
-      .metricFindQuery(rawSql, { range: request.range, scopedVars: request.scopedVars })
+      .metricFindQuery(rawSql, { range: request.range, scopedVars })
       .then((values: MetricFindValue[]) => ({
         // Emit text and value separately so a `SELECT value, label` query
         // substitutes the value while displaying the label. Fall back to text
