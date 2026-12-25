@@ -347,11 +347,15 @@ test.describe('Config editor', () => {
   });
 
   test.describe('single source table', () => {
-    // Save & test of a Single source data source also looks its table up. The data sources with a
-    // wrong name are created through the API, inheriting the connection of the base e2e data
-    // source, which needs a passwordless ClickHouse; the provisioned ones read the tables seeded
-    // by tests/fixtures. Neither is available on the shared Cloud instance. cspell:ignore eventz tset
+    // Save & test of a Single source data source also looks its tables up. The data sources with a
+    // wrong name, and the metrics one, are created through the API, inheriting the connection of
+    // the base e2e data source, which needs a passwordless ClickHouse; they and the provisioned ones
+    // read the tables seeded by tests/fixtures. Neither is available on the shared Cloud instance.
+    // cspell:ignore eventz tset
     test.skip(isCloudRun, 'Needs API-created data sources and the seeded e2e_test tables, not available on Cloud.');
+    // Serial keeps every test in one worker so the beforeAll/afterAll datasource lifecycle cannot
+    // race a test running in a parallel worker.
+    test.describe.configure({ mode: 'serial' });
 
     const WRONG_NAMES = [
       {
@@ -374,14 +378,37 @@ test.describe('Config editor', () => {
         },
         error: 'Database e2e_tset does not exist',
       },
+      {
+        uid: 'clickhouse-e2e-metrics-missing-table',
+        name: 'ClickHouse Single Metrics, missing table (e2e)',
+        jsonData: {
+          configMode: 'single-table',
+          signalType: 'metrics',
+          metrics: { defaultDatabase: 'e2e_test', gaugeTable: 'otel_metrics_gauges' },
+        },
+        error: 'Table e2e_test.otel_metrics_gauges does not exist',
+      },
+      {
+        uid: 'clickhouse-e2e-metrics-no-tables',
+        name: 'ClickHouse Single Metrics, no metric tables (e2e)',
+        jsonData: { configMode: 'single-table', signalType: 'metrics', metrics: { defaultDatabase: 'system' } },
+        error: 'None of the tables of this data source exist in database system',
+      },
     ];
+    // tests/fixtures/otel_metrics.sql creates every metric table under its exporter default name.
+    const METRICS = {
+      uid: 'clickhouse-e2e-metrics-default-tables',
+      name: 'ClickHouse Single Metrics, default tables (e2e)',
+      jsonData: { configMode: 'single-table', signalType: 'metrics', metrics: { defaultDatabase: 'e2e_test' } },
+    };
 
     test.beforeAll(async () => {
-      await createTestDataSources(WRONG_NAMES);
+      await deleteTestDataSources([...WRONG_NAMES, METRICS]);
+      await createTestDataSources([...WRONG_NAMES, METRICS]);
     });
 
     test.afterAll(async () => {
-      await deleteTestDataSources(WRONG_NAMES);
+      await deleteTestDataSources([...WRONG_NAMES, METRICS]);
     });
 
     for (const { uid, name, error } of WRONG_NAMES) {
@@ -391,6 +418,12 @@ test.describe('Config editor', () => {
         await expect(configPage).toHaveAlert('error', { hasText: error });
       });
     }
+
+    test(`${METRICS.name} passes Save & test`, async ({ gotoDataSourceConfigPage }) => {
+      const configPage = await gotoDataSourceConfigPage(METRICS.uid);
+      await expect(configPage.saveAndTest()).toBeOK();
+      await expect(configPage).toHaveAlert('success', { hasNotText: 'Datasource updated' });
+    });
 
     for (const uid of [SINGLE_LOGS_DATASOURCE_UID, SINGLE_TRACES_DATASOURCE_UID]) {
       test(`provisioned ${uid} passes the health check`, async ({ gotoDataSourceConfigPage, page }) => {

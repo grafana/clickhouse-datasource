@@ -36,17 +36,17 @@ func newSQLDatasource(ctx context.Context, settings backend.DataSourceInstanceSe
 			return sqlds.NewIdleEvictingCache(connectionIdleTTL)
 		}
 	}
-	// The connection check alone passes for a Single source data source whose table doesn't
-	// exist, so the health check also looks the table up. Invalid settings are left to Connect,
+	// The connection check alone passes for a Single source data source whose tables don't
+	// exist, so the health check also looks the tables up. Invalid settings are left to Connect,
 	// which reports them.
-	if chSettings, err := LoadSettings(ctx, settings); err == nil && chSettings.SingleSourceTable != nil {
-		source := chSettings.SingleSourceTable
+	if chSettings, err := LoadSettings(ctx, settings); err == nil && chSettings.SingleSource != nil {
+		source := chSettings.SingleSource
 		ds.PostCheckHealth = func(ctx context.Context, _ *backend.CheckHealthRequest) *backend.CheckHealthResult {
 			db, err := ds.GetDBFromQuery(ctx, &sqlutil.Query{})
 			if err != nil {
 				return nil
 			}
-			return checkSingleSourceTable(ctx, db, source)
+			return checkSingleSource(ctx, db, source)
 		}
 	}
 
