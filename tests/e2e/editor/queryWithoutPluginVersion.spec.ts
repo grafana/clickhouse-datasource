@@ -45,10 +45,12 @@ test.describe('Queries without pluginVersion', () => {
     await expect(timeSeries).toBeChecked();
 
     // The Run Query click blurs the SQL editor, which saves format from the query type it shows.
+    // The editor also sends the text to the server to check it, under another refId.
     const editedSql = 'SELECT now() AS time, 2 AS value';
-    const responsePromise = explorePage.waitForQueryDataResponse((r) =>
-      String(r.request().postDataJSON()?.queries?.[0]?.rawSql ?? '').includes(editedSql)
-    );
+    const responsePromise = explorePage.waitForQueryDataResponse((r) => {
+      const query = r.request().postDataJSON()?.queries?.[0];
+      return query?.refId === 'A' && String(query?.rawSql ?? '').includes(editedSql);
+    });
     await enterSql(page, editedSql);
     await runQuery(page);
     const response = await responsePromise;

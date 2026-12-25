@@ -121,11 +121,7 @@ export const QuerySettingsConfig = (props: QuerySettingsConfigProps) => {
       </Field>
 
       <Field label={labels.validateSql.label} description={labels.validateSql.tooltip}>
-        <Switch
-          value={validateSql || false}
-          onChange={onValidateSqlChange}
-          role="checkbox"
-        />
+        <Switch id="validateSql" value={validateSql ?? true} onChange={onValidateSqlChange} role="checkbox" />
       </Field>
 
       <Field label={labels.enableMapKeysDiscovery.label} description={labels.enableMapKeysDiscovery.tooltip}>
