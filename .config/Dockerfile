@@ -1,13 +1,14 @@
 ARG grafana_version=latest@sha256:dbaedd1c24b184e4e2cb3838a6da6b0d6800df7b5c7e5314b7ebdf144f8a9f14
-ARG grafana_image=grafana-enterprise
+ARG grafana_image=grafana
+ARG grafana_repository
 
-FROM grafana/${grafana_image}:${grafana_version}
+FROM ${grafana_repository:-grafana/${grafana_image}}:${grafana_version}
 
 ARG anonymous_auth_enabled=true
 ARG development=false
 ARG TARGETARCH
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG GO_ARCH=${TARGETARCH:-amd64}
 
 ENV DEV "${development}"

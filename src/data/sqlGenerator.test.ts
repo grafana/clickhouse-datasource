@@ -537,6 +537,37 @@ describe('SQL Generator', () => {
     expect(sql).not.toContain('CAST');
   });
 
+  it.each([
+    { traceId: "O'Brien", hasTraceTimestampTable: false, expected: "traceID = 'O\\'Brien'" },
+    { traceId: 'C:\\temp\\', hasTraceTimestampTable: false, expected: "traceID = 'C:\\\\temp\\\\'" },
+    { traceId: "O'Brien", hasTraceTimestampTable: true, expected: "'O\\'Brien' as __gf_trace_id," },
+    {
+      traceId: 'a value that ends with a backslash\\',
+      hasTraceTimestampTable: true,
+      expected: "'a value that ends with a backslash\\\\' as __gf_trace_id,",
+    },
+    { traceId: 'abcdefg', hasTraceTimestampTable: false, expected: "traceID = 'abcdefg'" },
+    { traceId: '$traceId', hasTraceTimestampTable: false, expected: "traceID = '$traceId'" },
+    { traceId: '${__value.raw}', hasTraceTimestampTable: true, expected: "'${__value.raw}' as __gf_trace_id," },
+  ])(
+    'keeps the text of trace ID $traceId (timestamp table: $hasTraceTimestampTable)',
+    ({ traceId, hasTraceTimestampTable, expected }) => {
+      const sql = generateSql({
+        database: 'otel',
+        table: 'otel_traces',
+        queryType: QueryType.Traces,
+        columns: [
+          { name: 'TraceId', type: 'String', hint: ColumnHint.TraceId },
+          { name: 'Timestamp', type: 'DateTime64(9)', hint: ColumnHint.Time },
+        ],
+        filters: [],
+        meta: { isTraceIdMode: true, traceId, hasTraceTimestampTable },
+      });
+
+      expect(sql).toContain(expected);
+    }
+  );
+
   it('generates trace ID query with JSON-typed tags and events/links columns, flatten nested disabled', () => {
     const opts: QueryBuilderOptions = {
       database: 'default',
@@ -1722,5 +1753,29 @@ describe('isPlainStringValue', () => {
 
   it.each(['$x', '(', 'x)', "O'Brien", 'say "hi"', 'c\\d', '[[v]]', ' pad', 'pad '])('rejects %j', (value) => {
     expect(isPlainStringValue(value)).toBe(false);
+  });
+
+  it('writes a whole-number LIMIT for a fractional limit', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'default',
+      table: 'sample',
+      queryType: QueryType.Table,
+      columns: [{ name: 'a', type: 'UInt64' }],
+      limit: 12.7,
+    };
+
+    expect(generateSql(opts)).toBe('SELECT a FROM "default"."sample" LIMIT 12');
+  });
+
+  it('omits the LIMIT for a fractional limit below one', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'default',
+      table: 'sample',
+      queryType: QueryType.Table,
+      columns: [{ name: 'a', type: 'UInt64' }],
+      limit: 0.5,
+    };
+
+    expect(generateSql(opts)).toBe('SELECT a FROM "default"."sample"');
   });
 });

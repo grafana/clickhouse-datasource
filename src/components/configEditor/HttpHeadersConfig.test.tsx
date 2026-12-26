@@ -83,7 +83,7 @@ describe('HttpHeadersConfig', () => {
     const expected: CHHttpHeader[] = [
       { name: 'x-test', value: 'test value', secure: true }, // without space in name
     ];
-    expect(onHttpHeadersChange).toHaveBeenCalledWith(expect.objectContaining(expected));
+    expect(onHttpHeadersChange).toHaveBeenLastCalledWith(expected);
   });
 
   it('should call onHttpHeadersChange when header is removed', () => {
@@ -108,7 +108,7 @@ describe('HttpHeadersConfig', () => {
 
     const expected: CHHttpHeader[] = [{ name: 'x-test-2', value: 'test value 2', secure: false }];
     expect(onHttpHeadersChange).toHaveBeenCalledTimes(1);
-    expect(onHttpHeadersChange).toHaveBeenCalledWith(expect.objectContaining(expected));
+    expect(onHttpHeadersChange).toHaveBeenLastCalledWith(expected);
   });
 });
 

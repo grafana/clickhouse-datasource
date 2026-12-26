@@ -291,7 +291,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     // `trace_id` column, turning `WHERE traceID = trace_id` into a tautology
     // that returns every span in the time window.
     queryParts.push('WITH');
-    queryParts.push(`'${traceIdValue}' as __gf_trace_id,`);
+    queryParts.push(`'${escapeCHStringLiteral(traceIdValue ?? '')}' as __gf_trace_id,`);
     queryParts.push(`(SELECT min(Start) FROM ${timestampTable} WHERE TraceId = __gf_trace_id) as __gf_trace_start,`);
     queryParts.push(`(SELECT max(End) + 1 FROM ${timestampTable} WHERE TraceId = __gf_trace_id) as __gf_trace_end`);
   }
@@ -315,7 +315,7 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
     queryParts.push(`${escapeIdentifier(traceStartTime.name)} <= __gf_trace_end`);
   } else if (hasTraceIdFilter) {
     const traceId = options.meta!.traceId;
-    queryParts.push(`traceID = '${traceId}'`);
+    queryParts.push(`traceID = '${escapeCHStringLiteral(traceId ?? '')}'`);
   }
 
   if (filterParts) {
@@ -888,7 +888,8 @@ const getOrderBy = (options: QueryBuilderOptions, hintsToGroup?: Set<ColumnHint>
  * Returns the limit clause including the "LIMIT" keyword
  */
 const getLimit = (limit?: number | undefined): string => {
-  limit = Math.max(0, limit || 0);
+  // ClickHouse only accepts an integer LIMIT, so a fractional value from the Limit input is rounded down.
+  limit = Math.max(0, Math.floor(limit || 0));
   if (limit > 0) {
     return 'LIMIT ' + limit;
   }
