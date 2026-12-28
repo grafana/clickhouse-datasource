@@ -148,6 +148,7 @@ export const ConfigEditor: React.FC<ConfigEditorProps> = (props) => {
       | 'secure'
       | 'validateSql'
       | 'enableMapKeysDiscovery'
+      | 'useServerTimeForRelativeRanges'
       | 'enableSecureSocksProxy'
       | 'forwardGrafanaHeaders'
       | 'enableRowLimit'
@@ -278,6 +279,7 @@ export const ConfigEditor: React.FC<ConfigEditorProps> = (props) => {
     options.jsonData.dialTimeout ||
     options.jsonData.queryTimeout ||
     options.jsonData.validateSql ||
+    options.jsonData.useServerTimeForRelativeRanges === false ||
     options.jsonData.enableSecureSocksProxy ||
     options.jsonData.customSettings ||
     options.jsonData.logs ||
@@ -694,6 +696,7 @@ export const ConfigEditor: React.FC<ConfigEditorProps> = (props) => {
               rowCapacityHint={jsonData.rowCapacityHint}
               validateSql={jsonData.validateSql}
               enableMapKeysDiscovery={jsonData.enableMapKeysDiscovery}
+              useServerTimeForRelativeRanges={jsonData.useServerTimeForRelativeRanges}
               onDialTimeoutChange={(e) => onUpdateDatasourceJsonDataOption(props, 'dialTimeout')(e)}
               onQueryTimeoutChange={(e) => onUpdateDatasourceJsonDataOption(props, 'queryTimeout')(e)}
               onConnMaxLifetimeChange={(e) => onUpdateDatasourceJsonDataOption(props, 'connMaxLifetime')(e)}
@@ -702,6 +705,9 @@ export const ConfigEditor: React.FC<ConfigEditorProps> = (props) => {
               onRowCapacityHintChange={(e) => onUpdateDatasourceJsonDataOption(props, 'rowCapacityHint')(e)}
               onValidateSqlChange={(e) => onSwitchToggle('validateSql', e.currentTarget.checked)}
               onEnableMapKeysDiscoveryChange={(e) => onSwitchToggle('enableMapKeysDiscovery', e.currentTarget.checked)}
+              onUseServerTimeForRelativeRangesChange={(e) =>
+                onSwitchToggle('useServerTimeForRelativeRanges', e.currentTarget.checked)
+              }
             />
           </ConfigSection>
         </>
@@ -740,6 +746,7 @@ export const ConfigEditor: React.FC<ConfigEditorProps> = (props) => {
               rowCapacityHint={jsonData.rowCapacityHint}
               validateSql={jsonData.validateSql}
               enableMapKeysDiscovery={jsonData.enableMapKeysDiscovery}
+              useServerTimeForRelativeRanges={jsonData.useServerTimeForRelativeRanges}
               onDialTimeoutChange={(e) => {
                 trackingV1.trackClickhouseConfigV1QuerySettings({ dialTimeout: Number(e.currentTarget.value) });
                 onUpdateDatasourceJsonDataOption(props, 'dialTimeout')(e);
@@ -771,6 +778,12 @@ export const ConfigEditor: React.FC<ConfigEditorProps> = (props) => {
               onEnableMapKeysDiscoveryChange={(e) => {
                 trackingV1.trackClickhouseConfigV1QuerySettings({ enableMapKeysDiscovery: e.currentTarget.checked });
                 onSwitchToggle('enableMapKeysDiscovery', e.currentTarget.checked);
+              }}
+              onUseServerTimeForRelativeRangesChange={(e) => {
+                trackingV1.trackClickhouseConfigV1QuerySettings({
+                  useServerTimeForRelativeRanges: e.currentTarget.checked,
+                });
+                onSwitchToggle('useServerTimeForRelativeRanges', e.currentTarget.checked);
               }}
             />
 

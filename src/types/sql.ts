@@ -28,11 +28,22 @@ export interface CHQueryBase extends DataQuery {
   format?: number;
 }
 
+/**
+ * The ends of a request's time range that are relative to now, as the time picker has them: for
+ * example `now-6h` and `now`. An end that is a fixed time is left out.
+ */
+export interface RangeRaw {
+  from?: string;
+  to?: string;
+}
+
 export interface CHSqlQuery extends CHQueryBase {
   editorType: EditorType.SQL;
   queryType?: QueryType; // only used in explore view
   meta?: {
     timezone?: string;
+    // Set for each request, see Datasource.getRangeRaw.
+    rangeRaw?: RangeRaw;
     // meta fields to be used just for building builder options when migrating back to EditorType.Builder
     builderOptions?: QueryBuilderOptions;
   };
@@ -44,6 +55,8 @@ export interface CHBuilderQuery extends CHQueryBase {
   builderOptions: QueryBuilderOptions;
   meta?: {
     timezone?: string;
+    // Set for each request, see Datasource.getRangeRaw.
+    rangeRaw?: RangeRaw;
   };
 }
 

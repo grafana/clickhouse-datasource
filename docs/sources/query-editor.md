@@ -392,6 +392,44 @@ WHERE $__timeFilter(date_time)
 
 You can also use brace notation `{}` when the macro parameter must contain a query or other expression.
 
+### Relative time ranges
+
+For a relative time range such as **Last 6 hours**, the time macros expand with `now()` instead of the timestamps that Grafana resolved the time range to. The timestamps change at every refresh, so with them ClickHouse would receive a query it has not seen before every time, and ClickHouse features that use what they learned from the previous run of a query, such as [automatic parallel replicas](https://clickhouse.com/docs/cloud/features/automatic-parallel-replicas), would start over at every refresh. With `now()` a query reads the same at every refresh:
+
+| Macro                    | Output for **Last 6 hours**                                                             | Output for a fixed time range                                                                         |
+| ------------------------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `$__timeFilter(time)`    | `time >= subtractSeconds(now(), 21600) AND time <= now()`                               | `time >= toDateTime(1415792726) AND time <= toDateTime(1447328726)`                                   |
+| `$__timeFilter_ms(time)` | `time >= subtractMilliseconds(now64(3), 21600000) AND time <= now64(3)`                 | `time >= fromUnixTimestamp64Milli(1415792726123) AND time <= fromUnixTimestamp64Milli(1447328726456)` |
+| `$__fromTime`            | `subtractSeconds(now(), 21600)`                                                         | `toDateTime(1415792726)`                                                                              |
+| `$__toTime`              | `now()`                                                                                 | `toDateTime(1447328726)`                                                                              |
+| `$__fromTime_ms`         | `subtractMilliseconds(now64(3), 21600000)`                                              | `fromUnixTimestamp64Milli(1415792726123)`                                                             |
+| `$__toTime_ms`           | `now64(3)`                                                                              | `fromUnixTimestamp64Milli(1447328726456)`                                                             |
+| `$__dateFilter(date)`    | `date >= toDate(subtractSeconds(now(), 21600), 'UTC') AND date <= toDate(now(), 'UTC')` | `date >= toDate('2022-10-21') AND date <= toDate('2022-10-23')`                                       |
+
+`$__timeFrom`, `$__timeTo`, `$__dateTimeFilter` and `$__dt`, and the queries of the query builder, which use these macros, expand the same way.
+
+The dates of `$__dateFilter` and `$__dateTimeFilter` follow the same clock as the times, so the two parts of `$__dateTimeFilter` agree on the day when a query runs around midnight. As for a fixed time range, they are the dates in the time zone of the Grafana server. If that is not UTC, the expression carries its offset: two hours east of UTC, the range ends on `toDate(addSeconds(now(), 7200), 'UTC')`.
+
+The range is as long as the one in the time picker, and ends when ClickHouse runs the query, by the clock of the ClickHouse server, instead of when Grafana sent it. To have every time range expanded to the timestamps of Grafana, disable **Use server time for relative time ranges** in the [data source settings](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/configure/#additional-settings).
+
+Each end of the range is expanded on its own:
+
+- The end of the range is expanded with `now()` if it is `now` or a fixed number of seconds, minutes or hours from it, such as `now-5m`.
+- The start of the range is expanded with `now()` if the end is, and the start is an offset from now that is not rounded, such as `now-6h` or `now-7d`.
+- Any other time, such as a fixed time or the rounded `now/d`, is expanded to a timestamp. For example, **Today so far** expands `$__timeFilter(time)` to `time >= toDateTime(1765497600) AND time <= now()`, which also reads the same at every refresh.
+
+The macros expand to timestamps in the following cases:
+
+- The query does not pass through the plugin in the browser. Grafana evaluates alert rules, recorded queries and public dashboards on its own, and sends the queries of a panel that has expressions itself. In each case it passes only the timestamps on.
+- Grafana resolved the time range of the panel to fixed times, as some Grafana versions do for a panel with a time shift.
+- The time range was resolved more than 10 seconds before the query reached the plugin, by the clock of the Grafana server. A panel that is loaded a while after the dashboard was refreshed keeps the time range of the dashboard this way.
+
+{{< admonition type="note" >}}
+The ClickHouse [query cache](https://clickhouse.com/docs/operations/query-cache) fails a query that it will not cache, such as one that calls `now()` or reads a system table. If a data source runs its queries with `use_query_cache`, the plugin sets `query_cache_nondeterministic_function_handling` or `query_cache_system_table_handling` to `ignore` once ClickHouse has failed a query for that reason, so that such queries run without being cached. If the ClickHouse user may not change settings, the plugin expands relative time ranges of that data source to timestamps instead.
+
+Over HTTP, the query cache also fails the query that a connection starts with, so the plugin sets `query_cache_nondeterministic_function_handling` for the connection in the same way. A user who may not change settings cannot connect over HTTP while `use_query_cache` is on: set `query_cache_nondeterministic_function_handling` to `ignore` in the settings profile of the user, or use the native protocol.
+{{< /admonition >}}
+
 ### Statement macros
 
 Statement macros expand to a complete query rather than a single expression. Write the macro in place of the `SELECT` clause, followed by the rest of the query. Everything from the macro to the end of the query is replaced with a generated statement that applies the panel time filter, buckets timestamps with `$__timeInterval()`, and returns one series per key value.

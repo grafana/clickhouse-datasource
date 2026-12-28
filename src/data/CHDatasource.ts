@@ -59,7 +59,7 @@ import {
   TableColumn,
   TimeUnit,
 } from 'types/queryBuilder';
-import { CHBuilderQuery, CHQuery, EditorType } from 'types/sql';
+import { CHBuilderQuery, CHQuery, EditorType, RangeRaw } from 'types/sql';
 import { pluginVersion } from 'utils/version';
 import {
   getConfiguredMetricTables,
@@ -2047,6 +2047,26 @@ export class Datasource
     return localTimezoneInfo?.ianaName;
   }
 
+  /**
+   * The time range of the request as the time picker has it, such as `now-6h` to `now`, when it
+   * ends at a time relative to now.
+   *
+   * Grafana resolves the range to two timestamps before it calls the backend. Unless
+   * `useServerTimeForRelativeRanges` is off, the backend renders a relative range with `now()`
+   * instead, and this tells it how the range was asked for. A range that ends at a fixed time is
+   * rendered with the timestamps either way, so nothing is sent for it.
+   */
+  private getRangeRaw(request: DataQueryRequest<CHQuery>): RangeRaw | undefined {
+    // A fixed time is a DateTime or, on a dashboard, its ISO string.
+    const relativeToNow = (time: unknown) => (typeof time === 'string' && time.startsWith('now') ? time : undefined);
+    const raw = request.range?.raw;
+    const to = relativeToNow(raw?.to);
+    if (this.settings.jsonData.useServerTimeForRelativeRanges === false || !to) {
+      return undefined;
+    }
+    return { from: relativeToNow(raw?.from), to };
+  }
+
   filterQuery(query: CHQuery): boolean {
     if (query.hide) {
       return false;
@@ -2081,11 +2101,14 @@ export class Datasource
   }
 
   private runRequest(request: DataQueryRequest<CHQuery>): Observable<DataQueryResponse> {
+    // Set also when there is none, so that a range saved with a query is never sent as this request's.
+    const rangeRaw = this.getRangeRaw(request);
     const targets = request.targets.map((t) => ({
       ...t,
       meta: {
         ...t?.meta,
         timezone: this.getTimezone(request),
+        rangeRaw,
       },
     }));
 

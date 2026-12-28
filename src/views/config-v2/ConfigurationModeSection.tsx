@@ -231,6 +231,7 @@ export const ConfigurationModeSection = (props: Props) => {
               rowCapacityHint={jsonData.rowCapacityHint}
               validateSql={jsonData.validateSql}
               enableMapKeysDiscovery={jsonData.enableMapKeysDiscovery}
+              useServerTimeForRelativeRanges={jsonData.useServerTimeForRelativeRanges}
               onDialTimeoutChange={(e) => {
                 trackClickhouseConfigV2QuerySettings({ dialTimeout: Number(e.currentTarget.value) });
                 onUpdateDatasourceJsonDataOption(props, 'dialTimeout')(e);
@@ -262,6 +263,10 @@ export const ConfigurationModeSection = (props: Props) => {
               onEnableMapKeysDiscoveryChange={(e) => {
                 trackClickhouseConfigV2QuerySettings({ enableMapKeysDiscovery: e.currentTarget.checked });
                 onUpdateDatasourceJsonDataOptionChecked(props, 'enableMapKeysDiscovery')(e);
+              }}
+              onUseServerTimeForRelativeRangesChange={(e) => {
+                trackClickhouseConfigV2QuerySettings({ useServerTimeForRelativeRanges: e.currentTarget.checked });
+                onUpdateDatasourceJsonDataOptionChecked(props, 'useServerTimeForRelativeRanges')(e);
               }}
             />
           </>

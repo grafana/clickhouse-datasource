@@ -140,6 +140,7 @@ export const AdditionalSettingsSection = (props: Props) => {
             !!jsonData.rowCapacityHint ||
             !!jsonData.validateSql ||
             jsonData.enableMapKeysDiscovery === false ||
+            jsonData.useServerTimeForRelativeRanges === false ||
             !isEqual(logs, defaultLogs) ||
             !isEqual(traces, defaultTraces)
           );
@@ -193,6 +194,7 @@ export const AdditionalSettingsSection = (props: Props) => {
               rowCapacityHint={jsonData.rowCapacityHint}
               validateSql={jsonData.validateSql}
               enableMapKeysDiscovery={jsonData.enableMapKeysDiscovery}
+              useServerTimeForRelativeRanges={jsonData.useServerTimeForRelativeRanges}
               onDialTimeoutChange={(e) => {
                 trackClickhouseConfigV2QuerySettings({ dialTimeout: Number(e.currentTarget.value) });
                 onUpdateDatasourceJsonDataOption(props, 'dialTimeout')(e);
@@ -224,6 +226,10 @@ export const AdditionalSettingsSection = (props: Props) => {
               onEnableMapKeysDiscoveryChange={(e) => {
                 trackClickhouseConfigV2QuerySettings({ enableMapKeysDiscovery: e.currentTarget.checked });
                 onUpdateDatasourceJsonDataOptionChecked(props, 'enableMapKeysDiscovery')(e);
+              }}
+              onUseServerTimeForRelativeRangesChange={(e) => {
+                trackClickhouseConfigV2QuerySettings({ useServerTimeForRelativeRanges: e.currentTarget.checked });
+                onUpdateDatasourceJsonDataOptionChecked(props, 'useServerTimeForRelativeRanges')(e);
               }}
             />
             <Divider />

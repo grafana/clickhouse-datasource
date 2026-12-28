@@ -59,6 +59,12 @@ type Settings struct {
 	RowLimit       int64 `json:"rowLimit,omitempty"`
 	EnableRowLimit bool  `json:"enableRowLimit,omitempty"`
 
+	// UseServerTimeForRelativeRanges makes the time macros render a relative
+	// time range, such as Last 6 hours, with now() instead of the timestamps
+	// Grafana resolved it to, so that a query reads the same at every
+	// refresh. See macros.RelativeRange. Defaults to true.
+	UseServerTimeForRelativeRanges bool `json:"useServerTimeForRelativeRanges,omitempty"`
+
 	// RowCapacityHint is an optional expected row count passed to sqlds as
 	// DriverSettings.RowCapacityHint. sqlds pre-allocates each data.Frame's
 	// fields to this value before scanning, avoiding per-column slice growth on large
@@ -239,6 +245,14 @@ func LoadSettings(ctx context.Context, config backend.DataSourceInstanceSettings
 
 	if settings.EnableRowLimit, err = boolSetting(jsonData, "enableRowLimit"); err != nil {
 		return settings, err
+	}
+
+	// On unless the data source turns it off.
+	settings.UseServerTimeForRelativeRanges = true
+	if jsonData["useServerTimeForRelativeRanges"] != nil {
+		if settings.UseServerTimeForRelativeRanges, err = boolSetting(jsonData, "useServerTimeForRelativeRanges"); err != nil {
+			return settings, err
+		}
 	}
 
 	// Default schema cache on; surface both as booleans and strings to stay

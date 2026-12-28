@@ -192,6 +192,7 @@ For a Single source data source, **Save & test** also checks that the configured
 | **Enable row limit**         | The plugin always limits query results to the Grafana row limit setting (default `1000000` rows). When enabled, the plugin also applies the limit on the ClickHouse server, so excess rows are not sent over the network.                                                                                                                               |
 | **Row Capacity Hint**        | Optional expected row count for pre-allocating result frames. When set, the plugin pre-sizes each response frame to this many rows, which avoids repeated memory allocation on large results. Leave at `0` (the default, disabled) unless queries from this data source reliably return a similar, large number of rows. A value larger than the typical result wastes memory. Values above `1000000` are clamped. |
 | **Suggest Map keys and JSON paths** | When enabled, the filter editor probes `Map(...)` and `JSON` columns for distinct keys and paths, and the SQL editor suggests the paths inside `JSON` columns. Each JSON path lookup reads a sample of at most 100,000 rows. On large tables with high-cardinality maps or JSON these probes can read many rows, so disable it to suppress them (you can still type Map keys and JSON paths manually). Default: enabled. |
+| **Use server time for relative time ranges** | When enabled, the time macros expand a relative time range, such as **Last 6 hours**, with `now()` instead of the timestamps Grafana resolved it to, so that a query reads the same at every refresh. This lets ClickHouse reuse what it learned from the previous run of a query, such as the statistics of automatic parallel replicas. The range then follows the clock of the ClickHouse server. See [Relative time ranges](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/query-editor/#relative-time-ranges). Defaults to enabled. |
 
 ### Custom ClickHouse settings
 
@@ -395,6 +396,7 @@ datasources:
       # enableRowLimit: <bool>
       # rowCapacityHint: <int>  # pre-allocate result frames to this many rows (0 = disabled, max 1000000)
       # enableMapKeysDiscovery: <bool>  # probe Map and JSON columns for key and path suggestions (default true)
+      # useServerTimeForRelativeRanges: <bool>  # expand relative time ranges with now() instead of timestamps (default true)
       # forwardGrafanaHeaders: <bool>
       # oauthPassThru: <bool>  # forward the user's OAuth token as a JWT (ClickHouse Cloud only); requires secure: true
       # oauthPassThruAllowFallback: <bool>  # allow alerts/backend queries to fall back to username and password

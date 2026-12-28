@@ -14,8 +14,8 @@ import (
 )
 
 // makeCtx is a test helper that builds a macropro.QueryContext from time range and interval.
-func makeCtx(from, to time.Time, interval time.Duration) macropro.QueryContext[struct{}] {
-	return macropro.QueryContext[struct{}]{
+func makeCtx(from, to time.Time, interval time.Duration) macropro.QueryContext[RelativeRange] {
+	return macropro.QueryContext[RelativeRange]{
 		TimeRange:  macropro.TimeRange{From: from, To: to},
 		Interval:   interval,
 		IntervalMS: interval.Milliseconds(),

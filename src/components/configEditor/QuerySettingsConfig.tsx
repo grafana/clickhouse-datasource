@@ -12,6 +12,7 @@ interface QuerySettingsConfigProps {
   rowCapacityHint?: string;
   validateSql?: boolean;
   enableMapKeysDiscovery?: boolean;
+  useServerTimeForRelativeRanges?: boolean;
   onConnMaxIdleConnsChange: (e: FormEvent<HTMLInputElement>) => void;
   onConnMaxLifetimeChange: (e: FormEvent<HTMLInputElement>) => void;
   onConnMaxOpenConnsChange: (e: FormEvent<HTMLInputElement>) => void;
@@ -20,6 +21,7 @@ interface QuerySettingsConfigProps {
   onRowCapacityHintChange: (e: FormEvent<HTMLInputElement>) => void;
   onValidateSqlChange: (e: FormEvent<HTMLInputElement>) => void;
   onEnableMapKeysDiscoveryChange: (e: FormEvent<HTMLInputElement>) => void;
+  onUseServerTimeForRelativeRangesChange: (e: FormEvent<HTMLInputElement>) => void;
 }
 
 export const QuerySettingsConfig = (props: QuerySettingsConfigProps) => {
@@ -32,6 +34,7 @@ export const QuerySettingsConfig = (props: QuerySettingsConfigProps) => {
     rowCapacityHint,
     validateSql,
     enableMapKeysDiscovery,
+    useServerTimeForRelativeRanges,
     onConnMaxIdleConnsChange,
     onConnMaxLifetimeChange,
     onConnMaxOpenConnsChange,
@@ -40,6 +43,7 @@ export const QuerySettingsConfig = (props: QuerySettingsConfigProps) => {
     onRowCapacityHintChange,
     onValidateSqlChange,
     onEnableMapKeysDiscoveryChange,
+    onUseServerTimeForRelativeRangesChange,
   } = props;
 
   const labels = allLabels.components.Config.QuerySettingsConfig;
@@ -133,6 +137,18 @@ export const QuerySettingsConfig = (props: QuerySettingsConfigProps) => {
           value={enableMapKeysDiscovery ?? true}
           data-testid={labels.enableMapKeysDiscovery.testid}
           onChange={onEnableMapKeysDiscoveryChange}
+          role="checkbox"
+        />
+      </Field>
+
+      <Field
+        label={labels.useServerTimeForRelativeRanges.label}
+        description={labels.useServerTimeForRelativeRanges.tooltip}
+      >
+        <Switch
+          value={useServerTimeForRelativeRanges ?? true}
+          data-testid={labels.useServerTimeForRelativeRanges.testid}
+          onChange={onUseServerTimeForRelativeRangesChange}
           role="checkbox"
         />
       </Field>

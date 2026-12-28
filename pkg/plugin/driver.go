@@ -47,7 +47,12 @@ type grafanaHeaders struct {
 }
 
 // Clickhouse defines how to connect to a Clickhouse datasource
-type Clickhouse struct{}
+type Clickhouse struct {
+	// queryCache is what the data source of this driver has learned about the
+	// query cache of its server, see query_cache.go. Nil outside of a data
+	// source instance.
+	queryCache *queryCacheState
+}
 
 // getTLSConfig returns tlsConfig from settings
 // logic reused from https://github.com/grafana/grafana/blob/615c153b3a2e4d80cff263e67424af6edb992211/pkg/models/datasource_cache.go#L211
@@ -384,18 +389,11 @@ func (h *Clickhouse) Connect(
 		// proceed
 	}
 
-	db := clickhouse.OpenDB(opts)
-
-	// Set connection pool settings
-	db.SetConnMaxLifetime(time.Duration(settings.ConnMaxLifetime) * time.Minute)
-	db.SetMaxIdleConns(settings.MaxIdleConns)
-	db.SetMaxOpenConns(settings.MaxOpenConns)
-
 	// `sqlds` normally calls `db.PingContext()` to check if the connection is alive,
 	// however, as ClickHouse returns its own non-standard `Exception` type, we need
 	// to handle it here so that we can categorize and surface the error correctly.
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
+	db, err := h.openDB(ctx, opts, settings)
+	if err != nil {
 		if ctxErr := ctx.Err(); errors.Is(ctxErr, context.Canceled) {
 			if err == ctxErr {
 				return nil, fmt.Errorf("the operation was cancelled during execution: %w", ctxErr)
@@ -413,6 +411,49 @@ func (h *Clickhouse) Connect(
 		return nil, err
 	}
 	return db, nil
+}
+
+// openDB opens a connection pool with opts and checks that it connects. The
+// pool is closed if it does not.
+//
+// Over HTTP the driver starts a connection with a query for the name and the
+// version of the server. The query cache fails that query like any other it
+// will not cache, and the query carries the settings of the connection only,
+// not the ones MutateQuery sends with a query of the data source. So over
+// HTTP what the data source has learned about the query cache is part of the
+// settings of the connection, and a connection that the query cache fails is
+// what the data source learns from, as it does from a query, see
+// queryCacheState.
+func (h *Clickhouse) openDB(ctx context.Context, opts *clickhouse.Options, settings Settings) (*sql.DB, error) {
+	custom := opts.Settings
+	open := func() (*sql.DB, error) {
+		opts.Settings = custom
+		if learned := h.queryCache.settings(); opts.Protocol == clickhouse.HTTP && len(learned) > 0 {
+			opts.Settings = make(clickhouse.Settings, len(custom)+len(learned))
+			maps.Copy(opts.Settings, custom)
+			maps.Copy(opts.Settings, learned)
+		}
+		db := clickhouse.OpenDB(opts)
+
+		// Set connection pool settings
+		db.SetConnMaxLifetime(time.Duration(settings.ConnMaxLifetime) * time.Minute)
+		db.SetMaxIdleConns(settings.MaxIdleConns)
+		db.SetMaxOpenConns(settings.MaxOpenConns)
+
+		if err := db.PingContext(ctx); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return db, nil
+	}
+
+	generation := h.queryCache.current()
+	db, err := open()
+	for retry := 0; err != nil && opts.Protocol == clickhouse.HTTP && retry < maxQueryCacheRetries && h.queryCache.adapt(err, generation); retry++ {
+		generation = h.queryCache.current()
+		db, err = open()
+	}
+	return db, err
 }
 
 // Converters defines list of data type converters
@@ -594,11 +635,43 @@ func injectGrafanaUserHeader(ctx context.Context, req *backend.QueryDataRequest)
 // downstream-classifies bad-argument-count and bracket errors on its own —
 // so without this wrap those would be miscounted as plugin errors.
 func interpolateMacros(_ context.Context, query *sqlutil.Query, _ json.RawMessage) (string, error) {
-	sql, err := macros.Interpolate(query.RawSQL, query)
+	return expandMacros(query, macros.RelativeRange{})
+}
+
+// interpolateMacrosRelativeToNow is interpolateMacros for a data source with
+// "Use server time for relative time ranges" on: the time macros render the
+// ends of the time range that follow the clock relative to now().
+func interpolateMacrosRelativeToNow(_ context.Context, query *sqlutil.Query, rawJSON json.RawMessage) (string, error) {
+	return expandMacros(query, queryRelativeRange(query.TimeRange, rawJSON, time.Now()))
+}
+
+func expandMacros(query *sqlutil.Query, relative macros.RelativeRange) (string, error) {
+	sql, err := macros.InterpolateRelative(query.RawSQL, query, relative)
 	if err != nil {
 		return "", backend.DownstreamError(err)
 	}
 	return sql, nil
+}
+
+// queryRelativeRange returns how the time range of a query follows the clock.
+// Grafana resolves the range to two instants before it calls the plugin, so
+// the frontend passes the range as the time picker has it, such as now-6h to
+// now, in meta.rangeRaw (see getRangeRaw in CHDatasource.ts). A query that
+// does not pass through the frontend of the plugin, such as the one of an
+// alert rule, has none and is rendered with the instants.
+func queryRelativeRange(timeRange backend.TimeRange, rawJSON json.RawMessage, now time.Time) macros.RelativeRange {
+	var query struct {
+		Meta struct {
+			RangeRaw struct {
+				From string `json:"from"`
+				To   string `json:"to"`
+			} `json:"rangeRaw"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(rawJSON, &query); err != nil {
+		return macros.RelativeRange{}
+	}
+	return macros.NewRelativeRange(query.Meta.RangeRaw.From, query.Meta.RangeRaw.To, timeRange, now)
 }
 
 // minIntervalPattern is the grammar for a per-query min interval: one integer
@@ -677,6 +750,11 @@ func (h *Clickhouse) MutateQuery(ctx context.Context, req backend.DataQuery) (co
 			Products: nil,
 			Comment:  comments,
 		}))
+	}
+
+	// The settings the query cache of the server has asked for by failing a query.
+	if settings := h.queryCache.settings(); settings != nil {
+		ctx = clickhouse.Context(ctx, clickhouse.WithSettings(settings))
 	}
 
 	var dataQuery struct {

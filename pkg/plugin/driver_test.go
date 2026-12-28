@@ -1224,6 +1224,67 @@ func TestInterpolateMacros(t *testing.T) {
 	})
 }
 
+func TestInterpolateMacrosRelativeToNow(t *testing.T) {
+	// Grafana resolved "Last 6 hours" a moment ago.
+	to := time.Now().Add(-200 * time.Millisecond)
+	timeRange := backend.TimeRange{From: to.Add(-6 * time.Hour), To: to}
+	literal := fmt.Sprintf("SELECT ts >= toDateTime(%d) AND ts <= toDateTime(%d)", timeRange.From.Unix(), timeRange.To.Unix())
+
+	tests := []struct {
+		name    string
+		rawJSON string
+		want    string
+	}{
+		{name: "both ends relative to now",
+			rawJSON: `{"meta":{"timezone":"UTC","rangeRaw":{"from":"now-6h","to":"now"}}}`,
+			want:    "SELECT ts >= subtractSeconds(now(), 21600) AND ts <= now()"},
+		{name: "start at a fixed instant",
+			rawJSON: `{"meta":{"rangeRaw":{"to":"now"}}}`,
+			want:    fmt.Sprintf("SELECT ts >= toDateTime(%d) AND ts <= now()", timeRange.From.Unix())},
+		{name: "rounded start",
+			rawJSON: `{"meta":{"rangeRaw":{"from":"now/d","to":"now"}}}`,
+			want:    fmt.Sprintf("SELECT ts >= toDateTime(%d) AND ts <= now()", timeRange.From.Unix())},
+		// A query that does not come from the frontend, such as an alert rule's, has no raw range.
+		{name: "no raw range", rawJSON: `{"meta":{"timezone":"UTC"}}`, want: literal},
+		{name: "no meta", rawJSON: `{"rawSql":"SELECT 1"}`, want: literal},
+		{name: "end at a fixed instant", rawJSON: `{"meta":{"rangeRaw":{"from":"now-6h"}}}`, want: literal},
+		{name: "the raw range is of another range", rawJSON: `{"meta":{"rangeRaw":{"from":"now-6h","to":"now-5m"}}}`, want: literal},
+		{name: "raw range that is not text", rawJSON: `{"meta":{"rangeRaw":{"from":1,"to":"now"}}}`, want: literal},
+		{name: "invalid JSON", rawJSON: `{`, want: literal},
+		{name: "no JSON", rawJSON: ``, want: literal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &sqlutil.Query{RawSQL: "SELECT $__timeFilter(ts)", TimeRange: timeRange}
+			got, err := interpolateMacrosRelativeToNow(t.Context(), q, json.RawMessage(tt.rawJSON))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("a range resolved a while ago keeps its instants", func(t *testing.T) {
+		stale := backend.TimeRange{From: to.Add(-7 * time.Hour), To: to.Add(-time.Hour)}
+		q := &sqlutil.Query{RawSQL: "SELECT $__toTime", TimeRange: stale}
+		got, err := interpolateMacrosRelativeToNow(t.Context(), q, json.RawMessage(`{"meta":{"rangeRaw":{"from":"now-6h","to":"now"}}}`))
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf("SELECT toDateTime(%d)", stale.To.Unix()), got)
+	})
+
+	t.Run("returns a downstream error on bad macro arguments", func(t *testing.T) {
+		q := &sqlutil.Query{RawSQL: "SELECT $__timeFilter()", TimeRange: timeRange}
+		_, err := interpolateMacrosRelativeToNow(t.Context(), q, json.RawMessage(`{"meta":{"rangeRaw":{"from":"now-6h","to":"now"}}}`))
+		require.Error(t, err)
+		assert.True(t, backend.IsDownstreamError(err))
+	})
+
+	t.Run("the default interpolator ignores the raw range", func(t *testing.T) {
+		q := &sqlutil.Query{RawSQL: "SELECT $__timeFilter(ts)", TimeRange: timeRange}
+		got, err := interpolateMacros(t.Context(), q, json.RawMessage(`{"meta":{"rangeRaw":{"from":"now-6h","to":"now"}}}`))
+		require.NoError(t, err)
+		assert.Equal(t, literal, got)
+	})
+}
+
 // TestMissingTableMacroIsDownstream proves the downstream classification
 // survives the full sqlds.QueryData path: the interpolator error must land on
 // the query response with ErrorSourceDownstream, not the plugin default.

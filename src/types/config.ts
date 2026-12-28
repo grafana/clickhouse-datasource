@@ -75,6 +75,15 @@ export interface CHConfig extends DataSourceJsonData {
    */
   enableMapKeysDiscovery?: boolean;
 
+  /**
+   * Makes the time macros render a relative time range, such as Last 6 hours,
+   * with now() instead of the timestamps Grafana resolved it to, so that a
+   * query reads the same at every refresh. The backend does the rendering, from
+   * the range of the time picker that `getRangeRaw` attaches to a query.
+   * Defaults to true.
+   */
+  useServerTimeForRelativeRanges?: boolean;
+
   pdcInjected?: boolean;
 
   /**

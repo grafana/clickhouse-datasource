@@ -50,9 +50,10 @@ func timeToDateTime64(t time.Time) string {
 	return fmt.Sprintf("fromUnixTimestamp64Milli(%d)", t.UnixMilli())
 }
 
-// contextFrom builds a macropro QueryContext from a sqlds Query.
-func contextFrom(q *sqlutil.Query) macropro.QueryContext[struct{}] {
-	return macropro.QueryContext[struct{}]{
+// contextFrom builds a macropro QueryContext from a sqlds Query and how its
+// time range follows the clock.
+func contextFrom(q *sqlutil.Query, relative RelativeRange) macropro.QueryContext[RelativeRange] {
+	return macropro.QueryContext[RelativeRange]{
 		TimeRange: macropro.TimeRange{
 			From: q.TimeRange.From,
 			To:   q.TimeRange.To,
@@ -61,68 +62,73 @@ func contextFrom(q *sqlutil.Query) macropro.QueryContext[struct{}] {
 		IntervalMS: q.Interval.Milliseconds(),
 		Table:      q.Table,
 		Column:     q.Column,
+		Extra:      relative,
 	}
 }
 
+// The macros below render the ends of the time range as literals, as their
+// comments show, unless the query context says an end follows the clock: that
+// end is then rendered relative to now(), see RelativeRange.
+
 // FromTimeFilter returns toDateTime(<from_unix>) for the query time range start.
-func FromTimeFilter(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	return timeToDateTime(ctx.TimeRange.From), nil
+func FromTimeFilter(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
+	return ctx.Extra.from(ctx.TimeRange), nil
 }
 
 // ToTimeFilter returns toDateTime(<to_unix>) for the query time range end.
-func ToTimeFilter(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	return timeToDateTime(ctx.TimeRange.To), nil
+func ToTimeFilter(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
+	return ctx.Extra.to(ctx.TimeRange), nil
 }
 
 // FromTimeFilterMs returns fromUnixTimestamp64Milli(<from_ms>) for the query time range start.
-func FromTimeFilterMs(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	return timeToDateTime64(ctx.TimeRange.From), nil
+func FromTimeFilterMs(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
+	return ctx.Extra.fromMs(ctx.TimeRange), nil
 }
 
 // ToTimeFilterMs returns fromUnixTimestamp64Milli(<to_ms>) for the query time range end.
-func ToTimeFilterMs(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	return timeToDateTime64(ctx.TimeRange.To), nil
+func ToTimeFilterMs(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
+	return ctx.Extra.toMs(ctx.TimeRange), nil
 }
 
 // TimeFilter returns a seconds-precision time range filter expression.
 // $__timeFilter(col) → col >= toDateTime(<from>) AND col <= toDateTime(<to>)
-func TimeFilter(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func TimeFilter(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__timeFilter", 1, len(args), "$__timeFilter(timeColumn)")
 	}
 	col := args[0]
-	return fmt.Sprintf("%s >= %s AND %s <= %s", col, timeToDateTime(ctx.TimeRange.From), col, timeToDateTime(ctx.TimeRange.To)), nil
+	return fmt.Sprintf("%s >= %s AND %s <= %s", col, ctx.Extra.from(ctx.TimeRange), col, ctx.Extra.to(ctx.TimeRange)), nil
 }
 
 // TimeFilterMs returns a millisecond-precision time range filter expression.
 // $__timeFilter_ms(col) → col >= fromUnixTimestamp64Milli(<from>) AND col <= fromUnixTimestamp64Milli(<to>)
-func TimeFilterMs(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func TimeFilterMs(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__timeFilter_ms", 1, len(args), "$__timeFilter_ms(timeColumn)")
 	}
 	col := args[0]
-	return fmt.Sprintf("%s >= %s AND %s <= %s", col, timeToDateTime64(ctx.TimeRange.From), col, timeToDateTime64(ctx.TimeRange.To)), nil
+	return fmt.Sprintf("%s >= %s AND %s <= %s", col, ctx.Extra.fromMs(ctx.TimeRange), col, ctx.Extra.toMs(ctx.TimeRange)), nil
 }
 
 // DateFilter returns a date-only range filter expression.
 // $__dateFilter(col) → col >= toDate('YYYY-MM-DD') AND col <= toDate('YYYY-MM-DD')
-func DateFilter(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func DateFilter(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__dateFilter", 1, len(args), "$__dateFilter(dateColumn)")
 	}
 	col := args[0]
-	return fmt.Sprintf("%s >= %s AND %s <= %s", col, timeToDate(ctx.TimeRange.From), col, timeToDate(ctx.TimeRange.To)), nil
+	return fmt.Sprintf("%s >= %s AND %s <= %s", col, ctx.Extra.fromDate(ctx.TimeRange), col, ctx.Extra.toDate(ctx.TimeRange)), nil
 }
 
 // DateTimeFilter returns a combined date+time range filter for separate date and time columns.
 // $__dateTimeFilter(dateCol, timeCol) → (dateCol >= toDate(...) AND ...) AND (timeCol >= toDateTime(...) AND ...)
-func DateTimeFilter(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func DateTimeFilter(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 2 {
 		return "", badArgsErr("$__dateTimeFilter", 2, len(args), "$__dateTimeFilter(dateColumn, timeColumn)")
 	}
 	dateCol, timeCol := args[0], args[1]
-	dateFilter := fmt.Sprintf("(%s >= %s AND %s <= %s)", dateCol, timeToDate(ctx.TimeRange.From), dateCol, timeToDate(ctx.TimeRange.To))
-	timeFilter := fmt.Sprintf("(%s >= %s AND %s <= %s)", timeCol, timeToDateTime(ctx.TimeRange.From), timeCol, timeToDateTime(ctx.TimeRange.To))
+	dateFilter := fmt.Sprintf("(%s >= %s AND %s <= %s)", dateCol, ctx.Extra.fromDate(ctx.TimeRange), dateCol, ctx.Extra.toDate(ctx.TimeRange))
+	timeFilter := fmt.Sprintf("(%s >= %s AND %s <= %s)", timeCol, ctx.Extra.from(ctx.TimeRange), timeCol, ctx.Extra.to(ctx.TimeRange))
 	return fmt.Sprintf("%s AND %s", dateFilter, timeFilter), nil
 }
 
@@ -135,7 +141,7 @@ func wholeSeconds(d time.Duration) int64 {
 
 // TimeInterval returns a ClickHouse toStartOfInterval expression with seconds precision.
 // $__timeInterval(col) → toStartOfInterval(toDateTime(col), INTERVAL N second)
-func TimeInterval(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func TimeInterval(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__timeInterval", 1, len(args), "$__timeInterval(timeColumn), the bucket size comes from the dashboard interval")
 	}
@@ -144,7 +150,7 @@ func TimeInterval(ctx macropro.QueryContext[struct{}], args []string) (string, e
 
 // TimeIntervalMs returns a ClickHouse toStartOfInterval expression with milliseconds precision.
 // $__timeInterval_ms(col) → toStartOfInterval(toDateTime64(col, 3), INTERVAL N millisecond)
-func TimeIntervalMs(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func TimeIntervalMs(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__timeInterval_ms", 1, len(args), "$__timeInterval_ms(timeColumn), the bucket size comes from the dashboard interval")
 	}
@@ -154,7 +160,7 @@ func TimeIntervalMs(ctx macropro.QueryContext[struct{}], args []string) (string,
 
 // IntervalSeconds returns the query interval in whole seconds (minimum 1).
 // $__interval_s → N
-func IntervalSeconds(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
+func IntervalSeconds(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	return fmt.Sprintf("%d", wholeSeconds(ctx.Interval)), nil
 }
 
@@ -162,7 +168,7 @@ func IntervalSeconds(ctx macropro.QueryContext[struct{}], args []string) (string
 // ClickHouse INTERVAL syntax. The unit is one of ms, s, m, h, d, w, M, or y.
 // Unlike $__timeGroup, it does not accept compound durations.
 // $__fromGrafanaInterval('5m') → 5 minute
-func FromGrafanaInterval(_ macropro.QueryContext[struct{}], args []string) (string, error) {
+func FromGrafanaInterval(_ macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 1 {
 		return "", badArgsErr("$__fromGrafanaInterval", 1, len(args), "$__fromGrafanaInterval(interval)")
 	}
@@ -194,7 +200,7 @@ func FromGrafanaInterval(_ macropro.QueryContext[struct{}], args []string) (stri
 // Interval renders $__interval as the largest of hours, minutes, seconds or
 // milliseconds that divides the interval exactly, so a per-query min interval
 // such as 90m never renders finer than the floor it sets.
-func Interval(ctx macropro.QueryContext[struct{}], _ []string) (string, error) {
+func Interval(ctx macropro.QueryContext[RelativeRange], _ []string) (string, error) {
 	d := ctx.Interval
 	if d == 0 {
 		return "0s", nil
@@ -213,22 +219,22 @@ func Interval(ctx macropro.QueryContext[struct{}], _ []string) (string, error) {
 
 // TimeFrom is the ClickHouse-native $__timeFrom, dual mode like the macropro default.
 // $__timeFrom() → toDateTime(<from_unix>), $__timeFrom(col) → col >= toDateTime(<from_unix>)
-func TimeFrom(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	return timeBoundary("$__timeFrom", ">=", ctx.TimeRange.From, args)
+func TimeFrom(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
+	return timeBoundary("$__timeFrom", ">=", ctx.Extra.from(ctx.TimeRange), args)
 }
 
 // TimeTo is the ClickHouse-native $__timeTo, dual mode like the macropro default.
 // $__timeTo() → toDateTime(<to_unix>), $__timeTo(col) → col <= toDateTime(<to_unix>)
-func TimeTo(ctx macropro.QueryContext[struct{}], args []string) (string, error) {
-	return timeBoundary("$__timeTo", "<=", ctx.TimeRange.To, args)
+func TimeTo(ctx macropro.QueryContext[RelativeRange], args []string) (string, error) {
+	return timeBoundary("$__timeTo", "<=", ctx.Extra.to(ctx.TimeRange), args)
 }
 
-func timeBoundary(name, op string, t time.Time, args []string) (string, error) {
+func timeBoundary(name, op, bound string, args []string) (string, error) {
 	switch {
 	case len(args) == 0 || (len(args) == 1 && args[0] == ""):
-		return timeToDateTime(t), nil
+		return bound, nil
 	case len(args) == 1:
-		return fmt.Sprintf("%s %s %s", args[0], op, timeToDateTime(t)), nil
+		return fmt.Sprintf("%s %s %s", args[0], op, bound), nil
 	}
 	return "", backend.DownstreamError(fmt.Errorf("%w: %s accepts at most 1 argument, received %d, usage: %s() or %s(timeColumn)",
 		sqlutil.ErrorBadArgumentCount, name, len(args), name, name))
@@ -265,7 +271,7 @@ func parseTimeGroupInterval(s string) (time.Duration, error) {
 // is invalid syntax in ClickHouse — with toStartOfInterval, the ClickHouse
 // idiom for time bucketing.
 // $__timeGroup(col, 5m) → toStartOfInterval(toDateTime(col), INTERVAL 300 second)
-func TimeGroup(_ macropro.QueryContext[struct{}], args []string) (string, error) {
+func TimeGroup(_ macropro.QueryContext[RelativeRange], args []string) (string, error) {
 	if len(args) != 2 {
 		return "", badArgsErr("$__timeGroup", 2, len(args), "$__timeGroup(timeColumn, interval)")
 	}
@@ -296,8 +302,8 @@ func TimeGroup(_ macropro.QueryContext[struct{}], args []string) (string, error)
 // change with the macropro version. The remaining defaults (interval_ms,
 // table, column) are reused as-is.
 var ClickHouseMacros = macropro.MergeMacros(
-	macropro.DefaultMacros[struct{}](),
-	macropro.MacroMap[struct{}]{
+	macropro.DefaultMacros[RelativeRange](),
+	macropro.MacroMap[RelativeRange]{
 		// Overrides of SDK defaults with ClickHouse-correct SQL.
 		"timeFilter": TimeFilter,
 		"timeFrom":   TimeFrom,
@@ -346,11 +352,18 @@ const clickHouseComments = macropro.LineComment | macropro.BlockComment | macrop
 // $__timeInterval and $__timeFilter calls, which the macropro pass below then
 // expands like any other macro.
 func Interpolate(rawSQL string, q *sqlutil.Query) (string, error) {
+	return InterpolateRelative(rawSQL, q, RelativeRange{})
+}
+
+// InterpolateRelative expands rawSQL like Interpolate, except that the time
+// macros render the ends of the time range that relative says follow the
+// clock relative to now() instead of as literals.
+func InterpolateRelative(rawSQL string, q *sqlutil.Query, relative RelativeRange) (string, error) {
 	sql, err := expandStatementMacros(rawSQL, q)
 	if err != nil {
 		return rawSQL, err
 	}
-	return macropro.Interpolate(sql, ClickHouseMacros, contextFrom(q), macropro.WithComments(clickHouseComments))
+	return macropro.Interpolate(sql, ClickHouseMacros, contextFrom(q, relative), macropro.WithComments(clickHouseComments))
 }
 
 // RemoveQuotesInArgs removes all quotes from macro arguments.

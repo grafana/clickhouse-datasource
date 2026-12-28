@@ -14,6 +14,7 @@ const baseProps = {
   onRowCapacityHintChange: noop,
   onValidateSqlChange: noop,
   onEnableMapKeysDiscoveryChange: noop,
+  onUseServerTimeForRelativeRangesChange: noop,
 };
 
 describe('QuerySettingsConfig', () => {
@@ -79,7 +80,7 @@ describe('QuerySettingsConfig', () => {
     const result = render(<QuerySettingsConfig {...baseProps} onValidateSqlChange={onValidateSqlChange} />);
     expect(result.container.firstChild).not.toBeNull();
 
-    // Two switches: validateSql first, enableMapKeysDiscovery second.
+    // Three switches: validateSql first, enableMapKeysDiscovery second, useServerTimeForRelativeRanges third.
     const inputs = result.getAllByRole('checkbox');
     fireEvent.click(inputs[0]);
     expect(onValidateSqlChange).toHaveBeenCalledTimes(1);
@@ -95,6 +96,23 @@ describe('QuerySettingsConfig', () => {
     fireEvent.click(inputs[1]);
     expect(onEnableMapKeysDiscoveryChange).toHaveBeenCalledTimes(1);
     expect(onEnableMapKeysDiscoveryChange).toHaveBeenCalledWith(expect.any(Object));
+  });
+
+  it('should render useServerTimeForRelativeRanges on by default and call its handler when changed', () => {
+    const onUseServerTimeForRelativeRangesChange = jest.fn();
+    const result = render(
+      <QuerySettingsConfig
+        {...baseProps}
+        onUseServerTimeForRelativeRangesChange={onUseServerTimeForRelativeRangesChange}
+      />
+    );
+    const input = result.getByTestId(
+      allLabels.components.Config.QuerySettingsConfig.useServerTimeForRelativeRanges.testid
+    );
+    expect(input).toBeChecked();
+    fireEvent.click(input);
+    expect(onUseServerTimeForRelativeRangesChange).toHaveBeenCalledTimes(1);
+    expect(onUseServerTimeForRelativeRangesChange).toHaveBeenCalledWith(expect.any(Object));
   });
 
   it('should call onConnMaxIdleConnsChange when changed', () => {
