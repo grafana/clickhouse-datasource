@@ -83,7 +83,7 @@
     "webpack-virtual-modules": "0.6.2"
   },
   "overrides": {
-    "basic-ftp": "6.2.6",
+    "basic-ftp": "6.2.8",
     "moment": "2.31.0",
     "picomatch": "4.0.7"
   },
