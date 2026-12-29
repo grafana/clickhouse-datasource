@@ -7,7 +7,7 @@
 # schema against a current ClickHouse is the whole point of the canary.
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:latest@sha256:5d350b356ba0830b80b094c719d6c46daa0ce1954b9c127b29dc261c8e39e383
+    image: clickhouse/clickhouse-server:latest@sha256:b9d66949963a8cee6384a1f2640d96b6de44db53307a69475f790efc08bdc1bb
     ports:
       - 8123:8123
     ulimits:
