@@ -168,6 +168,7 @@ func TestQueryDataClickHouseStats(t *testing.T) {
 			defer cancel()
 			canceled := run(cancelCtx, query("Canceled",
 				"SELECT sum(number + sleepEachRow(0.1)) FROM numbers(20)", 1))
+			require.ErrorIs(t, canceled["Canceled"].Error, context.DeadlineExceeded)
 			assertClickHouseStatsFailure(t, canceled["Canceled"])
 		})
 	}
@@ -333,8 +334,12 @@ func assertClickHouseReadStats(t *testing.T, meta *data.FrameMeta, protocol stri
 		assert.Empty(t, meta.Stats)
 		return
 	}
+	require.Len(t, meta.Stats, 2)
 	stats := make(map[string]float64)
 	for _, stat := range meta.Stats {
+		if stat.DisplayName == "ClickHouse read bytes" {
+			assert.Equal(t, "bytes", stat.Unit)
+		}
 		stats[stat.DisplayName] = stat.Value
 	}
 	assert.Equal(t, map[string]float64{
