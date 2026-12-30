@@ -6,6 +6,7 @@ import {
   FIXTURE_FROM_ISO,
   FIXTURE_TO_ISO,
   isCloudRun,
+  PLUGIN_TYPE,
   SINGLE_LOGS_DATASOURCE_UID,
   SINGLE_TRACES_DATASOURCE_UID,
   skipFixtureTestsOnCloud,
@@ -20,10 +21,14 @@ import { QueryDataBody, rowCount } from './helpers/queryResponse';
 // and checks the query that runs afterwards.
 //
 // Data sources: the provisioned single-table logs (e2e_test.events) and traces
-// (e2e_test.trace_spans) ones, plus an OTel logs one on e2e_test.trace_links_logs created here.
-// trace_links_logs and trace_spans share ServiceName values, which is what makes a carried
-// ServiceName filter observable in the results. Connection fields are inherited from the base e2e
-// data source; a password cannot be inherited, hence the Cloud skip.
+// (e2e_test.trace_spans) ones, plus an OTel logs one on e2e_test.trace_links_logs and a metrics one
+// created here. trace_links_logs and trace_spans share ServiceName values, which is what makes a
+// carried ServiceName filter observable in the results. Connection fields are inherited from the
+// base e2e data source; a password cannot be inherited, hence the Cloud skip.
+//
+// Explore converts a carried-over query on its own; a dashboard keeps it, since the same options
+// may have been authored before the data source switched to single-table mode, and offers the
+// conversion in a notice instead. The last describe covers that notice in the panel editor.
 
 const OTEL_LOGS_DATASOURCE = {
   uid: 'clickhouse-e2e-single-otel-logs',
@@ -38,6 +43,23 @@ const OTEL_LOGS_JSON_DATA = {
   signalType: 'logs',
   logs: { defaultDatabase: 'e2e_test', defaultTable: 'trace_links_logs', otelEnabled: true, otelVersion: 'latest' },
 };
+
+const METRICS_DATASOURCE = {
+  uid: 'clickhouse-e2e-single-metrics',
+  name: 'ClickHouse Single Metrics (e2e)',
+};
+
+const METRICS_JSON_DATA = {
+  configMode: 'single-table',
+  signalType: 'metrics',
+  metrics: { defaultDatabase: 'e2e_test' },
+};
+
+// Every metric of tests/fixtures/otel_metrics.sql, one per point type. A metric names the table
+// it reads, so the table a query reads proves which metric the editor picked.
+const METRIC_COUNT = 4;
+const GAUGE_METRIC = 'system.cpu.utilization';
+const GAUGE_METRIC_TABLE = 'otel_metrics_gauge';
 
 const timeRangeFilter = (hint: string) => ({
   filterType: 'custom',
@@ -77,7 +99,7 @@ const EVENTS_LOGS_QUERY = {
 
 interface SentQuery {
   rawSql?: string;
-  builderOptions?: { queryType?: string };
+  builderOptions?: { queryType?: string; metric?: { name?: string } };
 }
 
 /**
@@ -86,8 +108,16 @@ interface SentQuery {
  * skips it. A new run in the Explore pane cancels a request that is still in flight, so only a
  * completed response that carries frames counts, never a cancelled request. Without the conversion
  * no such response arrives.
+ *
+ * `accept` narrows it further for the metrics editor, whose metadata lookups run on the same data
+ * source: they read the metric tables too, so the query itself has to name the picked metric.
  */
-async function waitForQueryOn(page: Page, datasourceUid: string, table: string) {
+async function waitForQueryOn(
+  page: Page,
+  datasourceUid: string,
+  table: string,
+  accept: (sent: SentQuery) => boolean = () => true
+) {
   let query: SentQuery = {};
   let body: QueryDataBody | null = null;
   await page
@@ -101,7 +131,8 @@ async function waitForQueryOn(page: Page, datasourceUid: string, table: string) 
         if (
           sent?.refId !== 'A' ||
           sent?.datasource?.uid !== datasourceUid ||
-          !String(sent?.rawSql ?? '').includes(`"e2e_test"."${table}"`)
+          !String(sent?.rawSql ?? '').includes(`"e2e_test"."${table}"`) ||
+          !accept(sent as SentQuery)
         ) {
           return false;
         }
@@ -185,15 +216,18 @@ test.describe('Switching between single-table data sources in Explore', () => {
     if (isCloudRun) {
       return;
     }
-    await deleteTestDataSources([OTEL_LOGS_DATASOURCE]);
-    await createTestDataSources([{ ...OTEL_LOGS_DATASOURCE, jsonData: OTEL_LOGS_JSON_DATA }]);
+    await deleteTestDataSources([OTEL_LOGS_DATASOURCE, METRICS_DATASOURCE]);
+    await createTestDataSources([
+      { ...OTEL_LOGS_DATASOURCE, jsonData: OTEL_LOGS_JSON_DATA },
+      { ...METRICS_DATASOURCE, jsonData: METRICS_JSON_DATA },
+    ]);
   });
 
   test.afterAll(async () => {
     if (isCloudRun) {
       return;
     }
-    await deleteTestDataSources([OTEL_LOGS_DATASOURCE]);
+    await deleteTestDataSources([OTEL_LOGS_DATASOURCE, METRICS_DATASOURCE]);
   });
 
   test.beforeEach(() => {
@@ -295,6 +329,50 @@ test.describe('Switching between single-table data sources in Explore', () => {
     expect(rowCount(body)).toBe(1);
   });
 
+  test('logs to metrics replaces the query with an empty metrics query', async ({ page, explorePage }) => {
+    await openExplore(page, {
+      datasourceUid: SINGLE_LOGS_DATASOURCE_UID,
+      from: FIXTURE_FROM_ISO,
+      to: FIXTURE_TO_ISO,
+      pluginVersion: BUILDER_PLUGIN_VERSION,
+      builderOptions: EVENTS_LOGS_QUERY,
+    });
+
+    await explorePage.datasource.set(METRICS_DATASOURCE.name);
+
+    // A metrics data source reads one table per point type, so a logs query cannot be shown as it
+    // is: the editor replaces it with an empty metrics query and says why.
+    const notice = page.getByTestId(Selectors.QueryBuilder.MetricsEditor.carriedOverNotice);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('Switched to a metrics data source');
+    await expect(notice).toContainText('The Logs query came from another data source');
+    // The catalog lookup replaces the loading placeholder once it resolves, so this also waits for
+    // the metric tables and the metric list.
+    await expect(page.getByPlaceholder(new RegExp(`^Search ${METRIC_COUNT} metrics$`))).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // The replacement drops the logs query, including its search text: the metric picked next sets
+    // the table to read.
+    const converted = waitForQueryOn(page, METRICS_DATASOURCE.uid, GAUGE_METRIC_TABLE, (sent) =>
+      Boolean(sent.builderOptions?.metric?.name)
+    );
+    const picker = page.getByTestId(Selectors.QueryBuilder.MetricsEditor.metricPicker);
+    await picker.getByRole('combobox').click();
+    await page
+      .getByRole('option', { name: new RegExp(`^${GAUGE_METRIC.replace(/\./g, '\\.')}`) })
+      .first()
+      .click();
+    const { query, body } = await converted;
+
+    expect(query.builderOptions?.metric?.name).toBe(GAUGE_METRIC);
+    expect(query.rawSql).toContain(`MetricName = '${GAUGE_METRIC}'`);
+    expect(query.rawSql).not.toContain('"e2e_test"."events"');
+    // The notice explains a replacement, so it goes once a metric is picked.
+    await expect(page.getByTestId(Selectors.QueryBuilder.MetricsEditor.carriedOverNotice)).toHaveCount(0);
+    expect(rowCount(body)).toBeGreaterThan(0);
+  });
+
   test('a link to a query on another table keeps its table and filters', async ({ page }) => {
     // A panel opened in Explore, a history entry or a shared link can read a table other than the
     // configured one. It belongs to this data source, so it is not converted.
@@ -363,5 +441,146 @@ test.describe('Switching between single-table data sources in Explore', () => {
 
     const { query } = await updated;
     expect(query.rawSql).toContain('LIMIT 250');
+  });
+});
+
+// A dashboard keeps a query whose options do not fit the single-table data source, since the same
+// options may have been authored before the data source switched to single-table mode. A notice
+// offers the conversion Explore applies instead, so the user decides.
+const PANEL_DASHBOARD_UID = 'e2e-single-table-switch-panel';
+
+const OWNED_BY_LOGS = { type: PLUGIN_TYPE, uid: SINGLE_LOGS_DATASOURCE_UID };
+
+// A traces query on e2e_test.trace_spans, as the single-table traces data source builds it. Its
+// query type cannot be shown in the logs editor of the configured data source.
+const TRACES_QUERY_ON_TRACE_SPANS = {
+  format: 1,
+  builderOptions: {
+    database: 'e2e_test',
+    table: 'trace_spans',
+    queryType: 'traces',
+    columns: [
+      { name: 'Timestamp', hint: 'time' },
+      { name: 'TraceId', hint: 'trace_id' },
+      { name: 'ServiceName', hint: 'trace_service_name' },
+      { name: 'SpanName', hint: 'trace_operation_name' },
+    ],
+    filters: [timeRangeFilter('time'), equalsFilter('ServiceName', 'api')],
+    orderBy: [{ name: '', hint: 'time', dir: 'DESC' }],
+    limit: 1000,
+    meta: { traceDurationUnit: 'nanoseconds' },
+  },
+};
+
+// A logs query this data source could have built, except that it reads e2e_test.trace_links_logs
+// instead of the configured e2e_test.events. Nothing tells it apart from an authored query, so it
+// opens as it is and the notice offers to point it at the configured table.
+const LOGS_QUERY_ON_OTHER_TABLE = {
+  format: 2,
+  builderOptions: {
+    database: 'e2e_test',
+    table: 'trace_links_logs',
+    queryType: 'logs',
+    mode: 'list',
+    columns: [
+      { name: 'Timestamp', hint: 'time' },
+      { name: 'Body', hint: 'log_message' },
+      { name: 'SeverityText', hint: 'log_level' },
+    ],
+    filters: [timeRangeFilter('time')],
+    orderBy: [{ name: '', hint: 'time', dir: 'DESC' }],
+    limit: 1000,
+    meta: { logMessageLike: 'timeout' },
+  },
+};
+
+const dashboardPanel = (id: number, title: string, query: Record<string, unknown>) => ({
+  id,
+  title,
+  type: 'table',
+  gridPos: { x: 0, y: (id - 1) * 8, w: 24, h: 8 },
+  datasource: OWNED_BY_LOGS,
+  targets: [
+    { refId: 'A', datasource: OWNED_BY_LOGS, editorType: 'builder', pluginVersion: BUILDER_PLUGIN_VERSION, ...query },
+  ],
+});
+
+const SWITCH_PANEL_DASHBOARD = {
+  uid: PANEL_DASHBOARD_UID,
+  title: 'E2E single-table data source switch',
+  schemaVersion: 39,
+  panels: [
+    dashboardPanel(1, 'traces query on a logs data source', TRACES_QUERY_ON_TRACE_SPANS),
+    dashboardPanel(2, 'logs query on another table', LOGS_QUERY_ON_OTHER_TABLE),
+  ],
+};
+
+test.describe('Single-table defaults in the panel editor', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeEach(async ({ request }) => {
+    skipFixtureTestsOnCloud('trace_links_logs.sql and trace_spans.sql');
+    const created = await request.post('/api/dashboards/db', {
+      data: { dashboard: SWITCH_PANEL_DASHBOARD, overwrite: true },
+    });
+    expect(created.ok()).toBe(true);
+  });
+
+  test.afterEach(async ({ request }) => {
+    await request.delete(`/api/dashboards/uid/${PANEL_DASHBOARD_UID}`);
+  });
+
+  test('a query of another signal offers the data source defaults', async ({ page, gotoPanelEditPage }) => {
+    const panelEditPage = await gotoPanelEditPage({ dashboard: { uid: PANEL_DASHBOARD_UID }, id: '1' });
+    await panelEditPage.timeRange.set({ from: FIXTURE_FROM_ISO, to: FIXTURE_TO_ISO });
+
+    // A traces query cannot be shown in the logs editor, so the classic builder shows it as it is
+    // and the notice offers to replace it.
+    await expect(page.getByText('Query Type', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('radio', { name: 'Traces' })).toBeChecked();
+    await expect(page.getByText(/FROM "e2e_test"\."trace_spans"/)).toBeVisible();
+    const notice = page.getByTestId(Selectors.QueryBuilder.signalDefaultsNotice);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('This data source queries logs');
+    await expect(notice).toContainText('This query was built for Traces');
+
+    const converted = waitForQueryOn(page, SINGLE_LOGS_DATASOURCE_UID, 'events');
+    await page.getByTestId(Selectors.QueryBuilder.useSignalDefaultsButton).click();
+    const { query, body } = await converted;
+
+    expect(query.builderOptions?.queryType).toBe('logs');
+    // trace_spans has no `service` column, so the carried filter cannot survive the conversion.
+    expect(query.rawSql).not.toContain('ServiceName');
+    // The query now fits the logs editor, so it opens there and the notice is gone.
+    await expect(page.getByTestId(Selectors.QueryBuilder.signalDefaultsNotice)).toHaveCount(0);
+    await expectCompactEditor(page);
+    expect(rowCount(body)).toBeGreaterThan(0);
+  });
+
+  test('a query reading another table offers the configured one', async ({ page, gotoPanelEditPage }) => {
+    const panelEditPage = await gotoPanelEditPage({ dashboard: { uid: PANEL_DASHBOARD_UID }, id: '2' });
+    await panelEditPage.timeRange.set({ from: FIXTURE_FROM_ISO, to: FIXTURE_TO_ISO });
+
+    // The query type fits, so it opens in the compact editor as it is, search text included; only
+    // its table is not the configured one.
+    await expectCompactEditor(page);
+    await expect(page.getByPlaceholder('Search log body text...')).toHaveValue('timeout');
+    const notice = page.getByTestId(Selectors.QueryBuilder.signalDefaultsNotice);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('This data source queries events');
+    await expect(notice).toContainText('This query reads e2e_test.trace_links_logs instead');
+
+    const converted = waitForQueryOn(page, SINGLE_LOGS_DATASOURCE_UID, 'events');
+    await page.getByTestId(Selectors.QueryBuilder.useSignalDefaultsButton).click();
+    const { query, body } = await converted;
+
+    expect(query.builderOptions?.queryType).toBe('logs');
+    // The search text is kept; the configured table's own log columns replace the other table's.
+    expect(query.rawSql).toContain('timeout');
+    expect(query.rawSql).not.toContain('Body');
+    await expect(page.getByTestId(Selectors.QueryBuilder.signalDefaultsNotice)).toHaveCount(0);
+    await expect(page.getByPlaceholder('Search log body text...')).toHaveValue('timeout');
+    // One seeded row in the window mentions a timeout.
+    expect(rowCount(body)).toBe(1);
   });
 });

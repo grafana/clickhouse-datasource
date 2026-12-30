@@ -54,22 +54,36 @@ const createDatasource = (): Datasource => {
 
 const emptyQuery: QueryBuilderOptions = { database: '', table: '', queryType: QueryType.Table };
 
-const renderEditor = (builderOptions: QueryBuilderOptions, datasource = createDatasource(), app?: CoreApp) => {
+const renderEditor = (
+  builderOptions: QueryBuilderOptions,
+  datasource = createDatasource(),
+  app?: CoreApp,
+  isCarriedOver?: boolean
+) => {
   const onQueryChange = jest.fn();
   const onRunQuery = jest.fn();
   const dispatch = jest.fn();
-  const utils = render(
+  const element = (options: QueryBuilderOptions, carried?: boolean) => (
     <MetricsQueryEditor
       app={app}
       datasource={datasource}
-      builderOptions={builderOptions}
+      builderOptions={options}
       builderOptionsDispatch={dispatch}
       generatedSql=""
+      isCarriedOver={carried}
       onQueryChange={onQueryChange}
       onRunQuery={onRunQuery}
     />
   );
-  return { ...utils, datasource, onQueryChange, onRunQuery, dispatch };
+  const utils = render(element(builderOptions, isCarriedOver));
+  return {
+    ...utils,
+    rerenderEditor: (options: QueryBuilderOptions, carried?: boolean) => utils.rerender(element(options, carried)),
+    datasource,
+    onQueryChange,
+    onRunQuery,
+    dispatch,
+  };
 };
 
 describe('MetricsQueryEditor', () => {
@@ -349,6 +363,66 @@ describe('MetricsQueryEditor', () => {
     await userEvent.click(screen.getByTestId(editorSelectors.addFilterButton));
     expect(screen.getByTestId(editorSelectors.filterEditor)).toBeInTheDocument();
     expect(screen.getByTestId(editorSelectors.aggregationPicker)).toBeInTheDocument();
+  });
+
+  it('replaces a query carried over from a data source with another signal, without running it', async () => {
+    const carried: QueryBuilderOptions = {
+      database: 'otel',
+      table: 'otel_logs',
+      queryType: QueryType.Logs,
+      meta: { datasourceUid: 'logs-ds', logMessageLike: 'error' },
+    };
+    const { onQueryChange, onRunQuery } = renderEditor(carried, createDatasource(), undefined, true);
+
+    await waitFor(() => expect(onQueryChange).toHaveBeenCalled());
+    const next = onQueryChange.mock.calls[0][0] as QueryBuilderOptions;
+    expect(next.queryType).toBe(QueryType.TimeSeries);
+    expect(next.metric?.name).toBe('');
+    // The log message search text and the recorded owner belong to the other data source.
+    expect(next.meta).toBeUndefined();
+    expect(onRunQuery).not.toHaveBeenCalled();
+  });
+
+  it('keeps the meta of a query that belongs to this data source', async () => {
+    const own: QueryBuilderOptions = {
+      database: 'otel',
+      table: 'otel_metrics_gauge',
+      queryType: QueryType.Logs,
+      meta: { logMessageLike: 'error' },
+    };
+    const { onQueryChange } = renderEditor(own, createDatasource(), undefined, false);
+
+    await waitFor(() => expect(onQueryChange).toHaveBeenCalled());
+    expect((onQueryChange.mock.calls[0][0] as QueryBuilderOptions).meta).toEqual({ logMessageLike: 'error' });
+  });
+
+  it('says a carried-over query was replaced until a metric is picked', async () => {
+    const carried: QueryBuilderOptions = {
+      database: 'otel',
+      table: 'otel_logs',
+      queryType: QueryType.Logs,
+      meta: { datasourceUid: 'logs-ds' },
+    };
+    const converted: QueryBuilderOptions = {
+      database: 'otel',
+      table: '',
+      queryType: QueryType.TimeSeries,
+      metric: {
+        name: '',
+        type: MetricType.Gauge,
+        fn: MetricFunction.Avg,
+        aggregation: MetricSeriesAggregation.Avg,
+        groupBy: [],
+      },
+    };
+    const { rerenderEditor, onQueryChange } = renderEditor(carried, createDatasource(), undefined, true);
+    await waitFor(() => expect(onQueryChange).toHaveBeenCalled());
+    expect(screen.queryByTestId(editorSelectors.carriedOverNotice)).not.toBeInTheDocument();
+
+    rerenderEditor(converted, false);
+    expect(screen.getByTestId(editorSelectors.carriedOverNotice)).toBeInTheDocument();
+    expect(screen.getByText('Switched to a metrics data source')).toBeInTheDocument();
+    expect(screen.getByText(/The Logs query came from another data source/)).toBeInTheDocument();
   });
 });
 
