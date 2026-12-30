@@ -32,13 +32,12 @@ function labelLocator(page: Page, labelText: string): Locator {
  */
 async function readTooltip(page: Page, label: Locator): Promise<string> {
   const icon = label.locator('svg').first();
-  const iconLabel = icon.locator('xpath=ancestor::label[1]');
   const tooltip = page.getByRole('tooltip');
   let text = '';
   // The tooltip can close before the read, and only a fresh mouseenter on the icon reopens it.
   await expect(async () => {
-    await iconLabel.hover({ position: { x: 1, y: 1 } });
-    await icon.hover();
+    await page.mouse.move(0, 0);
+    await icon.hover({ timeout: 5_000 });
     await expect(tooltip).toBeVisible({ timeout: 5_000 });
     text = (await tooltip.textContent({ timeout: 1_000 })) ?? '';
   }).toPass({ timeout: 30_000 });
