@@ -14,6 +14,7 @@ const createMockDatasource = (): Datasource => {
   datasource.fetchUniqueJSONPaths = jest.fn(() => Promise.resolve([]));
   datasource.fetchDistinctValues = jest.fn(() => Promise.resolve([]));
   datasource.fetchDistinctMapValues = jest.fn(() => Promise.resolve([]));
+  datasource.fetchTimeKeyColumn = jest.fn(() => Promise.resolve(undefined));
   return datasource;
 };
 
@@ -39,6 +40,7 @@ const renderCompactFilterBar = (initialFilters: Filter[], columns: TableColumn[]
         table="otel_logs"
         filters={filters}
         allColumns={columns}
+        tableColumns={columns}
         onFiltersChange={(nextFilters) => {
           setFilters(nextFilters);
           onFiltersChange(nextFilters);
@@ -48,7 +50,7 @@ const renderCompactFilterBar = (initialFilters: Filter[], columns: TableColumn[]
   };
 
   render(<Harness />);
-  return { onFiltersChange };
+  return { onFiltersChange, datasource };
 };
 
 describe('CompactFilterBar', () => {
@@ -68,6 +70,19 @@ describe('CompactFilterBar', () => {
 
     fireEvent.keyDown(screen.getByRole('button', { name: 'Edit filter ServiceName = payments' }), { key: ' ' });
     expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument();
+  });
+
+  it('narrows the value suggestions by the other filters, without the filter being edited', async () => {
+    const { datasource } = renderCompactFilterBar([createFilter('payments'), createFilter('checkout')]);
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Edit filter ServiceName = checkout' }), { key: 'Enter' });
+    // Column, operator, then value.
+    await userEvent.type(screen.getAllByRole('combobox')[2], 'c');
+
+    await waitFor(() => expect(datasource.fetchDistinctValues).toHaveBeenCalled());
+    const { where } = jest.mocked(datasource.fetchDistinctValues).mock.calls[0][3] ?? {};
+    expect(where).toContain("ServiceName = 'payments'");
+    expect(where).not.toContain('checkout');
   });
 
   it('keeps editing the same filter when an earlier chip is removed', async () => {
@@ -103,9 +118,10 @@ describe('CompactFilterBar', () => {
       value: 1_000_000_000,
       rawInput: '1s',
     };
-    const { onFiltersChange } = renderCompactFilterBar([durationFilter], [
-      { name: 'Duration', type: 'UInt64', picklistValues: [] },
-    ]);
+    const { onFiltersChange } = renderCompactFilterBar(
+      [durationFilter],
+      [{ name: 'Duration', type: 'UInt64', picklistValues: [] }]
+    );
 
     await userEvent.click(screen.getByRole('button', { name: /Edit filter Duration/ }));
 

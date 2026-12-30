@@ -26,6 +26,7 @@ const renderPopover = (overrides?: {
   onAddFilter?: jest.Mock;
   onClose?: jest.Mock;
   columns?: TableColumn[];
+  tableColumns?: TableColumn[];
   selectedColumns?: readonly SelectedColumn[];
   filter?: Filter;
 }) => {
@@ -36,6 +37,7 @@ const renderPopover = (overrides?: {
       database="default"
       table="otel_logs"
       allColumns={overrides?.columns || allColumns}
+      tableColumns={overrides?.tableColumns ?? overrides?.columns ?? allColumns}
       selectedColumns={overrides?.selectedColumns}
       onAddFilter={overrides?.onAddFilter || jest.fn()}
       filter={overrides?.filter}
@@ -151,6 +153,7 @@ describe('FilterPopover', () => {
         database="default"
         table="otel_logs"
         allColumns={allColumns}
+        tableColumns={allColumns}
         onAddFilter={onAddFilter}
         filter={filter}
         onClose={jest.fn()}
@@ -401,6 +404,110 @@ describe('FilterPopover', () => {
     expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
   });
 
+  // The options list is virtualized and does not render in jsdom; the e2e tests check the options.
+  it('looks up the values of the picked JSON path, narrowed by the typed text', async () => {
+    const datasource = renderPopover();
+    datasource.fetchTimeKeyColumn = jest.fn(() => Promise.resolve(undefined));
+    datasource.fetchDistinctJSONPathValues = jest.fn(() => Promise.resolve(['grafana']));
+
+    await selectColumn('LogAttributes');
+    await userEvent.type(screen.getAllByRole('combobox')[1], 'service.name');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(screen.getAllByRole('combobox')[3], 'gr');
+
+    await waitFor(() =>
+      expect(datasource.fetchDistinctJSONPathValues).toHaveBeenCalledWith(
+        'LogAttributes',
+        'service.name',
+        'default',
+        'otel_logs',
+        expect.objectContaining({ search: 'gr' })
+      )
+    );
+    expect(datasource.fetchDistinctValues).not.toHaveBeenCalled();
+  });
+
+  it("bounds the JSON path values by the query's time column, which only the table columns carry", async () => {
+    // The filterable columns leave out the time column, so its type comes from the table columns.
+    const timestamp: TableColumn = { name: 'Timestamp', type: 'DateTime64(9)', picklistValues: [] };
+    const datasource = renderPopover({
+      tableColumns: [...allColumns, timestamp],
+      selectedColumns: [{ name: 'Timestamp', hint: ColumnHint.Time }],
+    });
+    // Like the real lookup, finds the time column only among the columns it is given.
+    datasource.fetchTimeKeyColumn = jest.fn((_db: string, _table: string, columns: readonly TableColumn[]) =>
+      Promise.resolve(columns.find((c) => c.name === 'Timestamp'))
+    );
+    datasource.fetchDistinctJSONPathValues = jest.fn(() => Promise.resolve([]));
+
+    await selectColumn('LogAttributes');
+    await userEvent.type(screen.getAllByRole('combobox')[1], 'service.name');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(screen.getAllByRole('combobox')[3], 'g');
+
+    await waitFor(() =>
+      expect(datasource.fetchDistinctJSONPathValues).toHaveBeenCalledWith(
+        'LogAttributes',
+        'service.name',
+        'default',
+        'otel_logs',
+        expect.objectContaining({ timeColumn: 'Timestamp', timeColumnType: 'DateTime64(9)' })
+      )
+    );
+  });
+
+  // The popover read every row of a plain or Map column on each open, with no time bound or timeout.
+  it('looks up the values of a plain column with the bounded lookup, narrowed by the other filters', async () => {
+    const datasource = createMockDatasource();
+    datasource.fetchTimeKeyColumn = jest.fn(() => Promise.resolve(undefined));
+    datasource.fetchDistinctValues = jest.fn(() => Promise.resolve(['grafana']));
+    render(
+      <FilterPopover
+        datasource={datasource}
+        database="default"
+        table="otel_logs"
+        allColumns={allColumns}
+        tableColumns={allColumns}
+        otherFilters="( ServiceName = 'api' )"
+        onAddFilter={jest.fn()}
+        onClose={jest.fn()}
+      />
+    );
+
+    await selectColumn('Body');
+    await userEvent.type(screen.getAllByRole('combobox')[2], 'gr');
+
+    await waitFor(() =>
+      expect(datasource.fetchDistinctValues).toHaveBeenCalledWith(
+        'Body',
+        'default',
+        'otel_logs',
+        expect.objectContaining({ search: 'gr', where: "( ServiceName = 'api' )" })
+      )
+    );
+  });
+
+  it('looks up the values of a Map key with the bounded lookup', async () => {
+    const datasource = renderPopover();
+    datasource.fetchTimeKeyColumn = jest.fn(() => Promise.resolve(undefined));
+    datasource.fetchDistinctMapValues = jest.fn(() => Promise.resolve(['checkout']));
+
+    await selectColumn('ResourceAttributes');
+    await userEvent.type(screen.getAllByRole('combobox')[1], 'mapKey');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(screen.getAllByRole('combobox')[3], 'ch');
+
+    await waitFor(() =>
+      expect(datasource.fetchDistinctMapValues).toHaveBeenCalledWith(
+        'ResourceAttributes',
+        'mapKey',
+        'default',
+        'otel_logs',
+        expect.objectContaining({ search: 'ch' })
+      )
+    );
+  });
+
   it('adds a JSON filter with the selected path as mapKey and the real column type', async () => {
     const onAddFilter = jest.fn();
     const onClose = jest.fn();
@@ -441,6 +548,7 @@ describe('FilterPopover', () => {
           database="foo"
           table="bar"
           allColumns={mapColumns}
+          tableColumns={mapColumns}
           onAddFilter={onAddFilter}
           onClose={onClose}
         />

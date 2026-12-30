@@ -214,6 +214,35 @@ describe('FilterEditor', () => {
       await waitFor(() => expect(onFilterChange).toHaveBeenCalledWith(0, expect.objectContaining({ value: 'api' })));
     });
 
+    // The value field kept showing the values of the previous path while those of the new one loaded.
+    it('remounts the value field when the path of a JSON filter changes', () => {
+      const ds = { ...mockDatasource, fetchUniqueJSONPaths: jest.fn(() => Promise.resolve([])) } as any;
+      const filter: StringFilter = {
+        filterType: 'custom',
+        key: 'attributes',
+        type: 'JSON',
+        mapKey: 'level',
+        condition: 'AND',
+        operator: FilterOperator.Equals,
+        value: '',
+      };
+      const props = {
+        allColumns: [{ name: 'attributes', type: 'JSON', picklistValues: [] }],
+        index: 0,
+        onFilterChange: jest.fn(),
+        removeFilter: jest.fn(),
+        datasource: ds,
+        database: 'db',
+        table: 'events',
+      };
+      const { rerender, getByTestId } = render(<FilterEditor {...props} filter={filter} />);
+      const before = getByTestId('query-builder-filters-single-string-value-container');
+
+      rerender(<FilterEditor {...props} filter={{ ...filter, mapKey: 'http.method' }} />);
+
+      expect(getByTestId('query-builder-filters-single-string-value-container')).not.toBe(before);
+    });
+
     it('reads a sample when the time column of the query is outside the table keys', async () => {
       const { result, ds } = renderWithSuggestions(serviceFilter(), ['api']);
       ds.fetchTimeKeyColumn.mockResolvedValue(undefined);
@@ -404,6 +433,39 @@ describe('FilterEditor', () => {
           'spans',
           expect.objectContaining({ where: "( ServiceName = 'api' )" })
         )
+      );
+    });
+
+    it('suggests the values of a JSON path once one is picked', async () => {
+      const ds = {
+        ...mockDatasource,
+        fetchDistinctJSONPathValues: jest.fn(() => Promise.resolve(['POST', 'GET'])),
+        fetchTimeKeyColumn: jest.fn(() => Promise.resolve(undefined)),
+      } as any;
+      const jsonFilter = (mapKey?: string): StringFilter => ({
+        filterType: 'custom',
+        key: 'attributes',
+        type: 'JSON',
+        condition: 'AND',
+        operator: FilterOperator.Equals,
+        value: '',
+        ...(mapKey ? { mapKey } : {}),
+      });
+      const suggesterFor = (filter: Filter) =>
+        renderHook(() =>
+          useValueSuggester({ filter, datasource: ds, database: 'db', table: 'events', allColumns: [] }, false, true)
+        ).result.current;
+
+      expect(suggesterFor(jsonFilter())).toBeUndefined();
+      const suggest = suggesterFor(jsonFilter('http.method'))!;
+      // Prefix matches first.
+      expect(await suggest('G')).toEqual(['GET', 'POST']);
+      expect(ds.fetchDistinctJSONPathValues).toHaveBeenCalledWith(
+        'attributes',
+        'http.method',
+        'db',
+        'events',
+        expect.objectContaining({ search: 'G' })
       );
     });
 
