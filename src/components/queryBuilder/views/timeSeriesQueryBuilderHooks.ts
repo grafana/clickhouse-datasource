@@ -1,4 +1,4 @@
-import { columnFilterDateTime } from 'data/columnFilters';
+import { isDateTimeColumn } from './columnNameHeuristics';
 import { BuilderOptionsReducerAction, setColumnByHint, setOptions } from 'hooks/useBuilderOptionsState';
 import React, { useEffect, useRef } from 'react';
 import {
@@ -37,7 +37,7 @@ export const useDefaultTimeColumn = (
       return;
     }
 
-    const col = allColumns.filter(columnFilterDateTime)[0];
+    const col = allColumns.find(isDateTimeColumn);
     if (!col) {
       return;
     }

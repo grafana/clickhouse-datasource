@@ -439,6 +439,23 @@ describe('useDefaultTimeColumn', () => {
     expect(builderOptionsDispatch).toHaveBeenCalledWith(expect.objectContaining(setColumnByHint(expectedColumn)));
   });
 
+  it('falls back to the first scalar date column, skipping an Array of dates', async () => {
+    const builderOptionsDispatch = jest.fn();
+    jest.spyOn(mockDatasource, 'getDefaultLogsTable').mockReturnValue(undefined);
+    const allColumns: readonly TableColumn[] = [
+      { name: 'Events.Timestamp', type: 'Array(DateTime64(9))', picklistValues: [] },
+      { name: 'ingested', type: 'DateTime', picklistValues: [] },
+    ];
+
+    renderHook(() =>
+      useDefaultTimeColumn(mockDatasource, allColumns, 'logs', undefined, false, builderOptionsDispatch)
+    );
+
+    const expectedColumn: SelectedColumn = { name: 'ingested', type: 'DateTime', hint: ColumnHint.Time };
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
+    expect(builderOptionsDispatch).toHaveBeenCalledWith(expect.objectContaining(setColumnByHint(expectedColumn)));
+  });
+
   it('should not call builderOptionsDispatch when column is already set', async () => {
     const builderOptionsDispatch = jest.fn();
     const tableName = 'logs';

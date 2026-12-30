@@ -74,6 +74,15 @@ describe('type predicates', () => {
     expect(isDateTimeColumn(col('c', 'String'))).toBe(false);
   });
 
+  it('isDateTimeColumn rejects Array, Tuple and Map columns that hold dates', () => {
+    expect(isDateTimeColumn(col('Events.Timestamp', 'Array(DateTime64(9))'))).toBe(false);
+    expect(isDateTimeColumn(col('c', 'Array(Date)'))).toBe(false);
+    expect(isDateTimeColumn(col('c', 'Tuple(DateTime, String)'))).toBe(false);
+    expect(isDateTimeColumn(col('c', 'Map(String, DateTime)'))).toBe(false);
+    expect(isDateTimeColumn(col('c', 'Nullable(DateTime64(3))'))).toBe(true);
+    expect(isDateTimeColumn(col('c', 'LowCardinality(Nullable(Date))'))).toBe(true);
+  });
+
   it('isStringLikeColumn recognizes String, FixedString, LowCardinality(String), Enum', () => {
     expect(isStringLikeColumn(col('c', 'String'))).toBe(true);
     expect(isStringLikeColumn(col('c', 'FixedString(8)'))).toBe(true);

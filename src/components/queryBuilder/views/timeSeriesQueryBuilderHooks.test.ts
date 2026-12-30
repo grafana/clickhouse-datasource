@@ -18,6 +18,31 @@ describe('useDefaultTimeColumn', () => {
     expect(builderOptionsDispatch).toHaveBeenCalledWith(expect.objectContaining(setColumnByHint(expectedColumn)));
   });
 
+  it('should skip an Array of dates and pick the first scalar date column', async () => {
+    const builderOptionsDispatch = jest.fn();
+    const allColumns: readonly TableColumn[] = [
+      { name: 'Events.Timestamp', type: 'Array(DateTime64(9))', picklistValues: [] },
+      { name: 'ingested', type: 'DateTime', picklistValues: [] },
+    ];
+
+    renderHook(() => useDefaultTimeColumn(allColumns, 'timeseries', undefined, builderOptionsDispatch));
+
+    const expectedColumn: SelectedColumn = { name: 'ingested', type: 'DateTime', hint: ColumnHint.Time };
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
+    expect(builderOptionsDispatch).toHaveBeenCalledWith(expect.objectContaining(setColumnByHint(expectedColumn)));
+  });
+
+  it('should not set a default time column when only Array date columns exist', async () => {
+    const builderOptionsDispatch = jest.fn();
+    const allColumns: readonly TableColumn[] = [
+      { name: 'Events.Timestamp', type: 'Array(DateTime64(9))', picklistValues: [] },
+    ];
+
+    renderHook(() => useDefaultTimeColumn(allColumns, 'timeseries', undefined, builderOptionsDispatch));
+
+    expect(builderOptionsDispatch).not.toHaveBeenCalled();
+  });
+
   it('should not call builderOptionsDispatch when time column is already set', async () => {
     const builderOptionsDispatch = jest.fn();
     const tableName = 'timeseries';
