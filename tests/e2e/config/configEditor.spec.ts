@@ -116,6 +116,15 @@ test.describe('Config editor', () => {
     });
   });
 
+  test.describe('query settings', () => {
+    test('a new data source shows Validate SQL on', async ({ createDataSourceConfigPage, page }) => {
+      await createDataSourceConfigPage({ type: PLUGIN_TYPE });
+      const isV2 = await isV2Editor(page);
+      await expandAdditionalSettings(page, isV2);
+      await expect(page.getByLabel('Validate SQL')).toBeChecked();
+    });
+  });
+
   test.describe('provisioned datasource', () => {
     test.beforeEach(() => {
       test.skip(
