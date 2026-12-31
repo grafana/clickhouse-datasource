@@ -1,5 +1,6 @@
-import { getFilterDisplayName } from './FilterTagBar';
+import { getFilterDisplayName, getFilterDisplayValue } from './FilterTagBar';
 import { ColumnHint, Filter, FilterOperator, SelectedColumn } from 'types/queryBuilder';
+import { literalFilterValue } from 'data/sqlGenerator';
 
 describe('getFilterDisplayName', () => {
   const selectedColumns: SelectedColumn[] = [
@@ -61,5 +62,27 @@ describe('getFilterDisplayName', () => {
     const resourceFilter = mapKeyFilter({ key: '', hint: ColumnHint.TraceServiceTags, mapKey: 'service.name' });
     expect(getFilterDisplayName(spanFilter, traceColumns)).toBe('SpanAttributes.http.method');
     expect(getFilterDisplayName(resourceFilter, traceColumns)).toBe('ResourceAttributes.service.name');
+  });
+});
+
+describe('getFilterDisplayValue', () => {
+  const filterWith = (value: string) =>
+    ({
+      condition: 'AND',
+      filterType: 'custom',
+      key: 'agent',
+      type: 'String',
+      operator: FilterOperator.Equals,
+      value,
+    }) as Filter;
+
+  // A value of a log line is stored as a string literal, which the chip shows as its text.
+  it.each([
+    ['checkout', 'checkout'],
+    [literalFilterValue("it's cached"), "'it's cached'"],
+    [literalFilterValue('sleep $__interval'), "'sleep $__interval'"],
+    [literalFilterValue('C:\\temp'), "'C:\\temp'"],
+  ])('shows %s as %s', (value, shown) => {
+    expect(getFilterDisplayValue(filterWith(value))).toBe(shown);
   });
 });

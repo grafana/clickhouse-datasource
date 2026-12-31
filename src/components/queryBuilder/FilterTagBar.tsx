@@ -3,6 +3,7 @@ import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { IconButton, Tooltip, useStyles2 } from '@grafana/ui';
 import { Filter, FilterOperator, SelectedColumn } from 'types/queryBuilder';
+import { parseQuotedFilterText } from 'data/sqlGenerator';
 
 interface FilterTagBarProps {
   filters: Filter[];
@@ -86,7 +87,7 @@ export const getFilterDisplayName = (filter: Filter, selectedColumns: readonly S
   return `${base}${mapSuffix}`;
 };
 
-const getFilterDisplayValue = (filter: Filter): string => {
+export const getFilterDisplayValue = (filter: Filter): string => {
   if (filter.operator === FilterOperator.IsAnything) {
     return '';
   }
@@ -103,7 +104,9 @@ const getFilterDisplayValue = (filter: Filter): string => {
     return 'outside dashboard time';
   }
   if ('value' in filter && filter.value !== undefined) {
-    const value = String(filter.value);
+    // A value of a log line is stored as a string literal, shown as its text.
+    const text = typeof filter.value === 'string' ? parseQuotedFilterText(filter.value) : undefined;
+    const value = text === undefined ? String(filter.value) : `'${text}'`;
     return value.length > 30 ? value.substring(0, 27) + '...' : value;
   }
   return '';
