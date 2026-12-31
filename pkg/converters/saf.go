@@ -95,7 +95,7 @@ var safCatchAll = regexConverter(
 	`^SimpleAggregateFunction\(.*\)`,
 	reflect.TypeFor[any](),
 	data.FieldTypeJSON,
-	jsonConverter,
+	jsonValueConverter,
 )
 
 // generateSAFConverters returns the native SAF converters (numeric/bool from the

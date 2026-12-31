@@ -41,10 +41,16 @@ func bigInt(name string, nullable bool) sqlutil.Converter {
 	return named(name, reflect.TypeFor[**big.Int](), data.FieldTypeFloat64, bigIntConvert)
 }
 
-// jsonType builds a regex-matched converter for the JSON-shaped types (Tuple,
-// Variant, Dynamic, JSON, Array, Map, ...): scan into interface{}, render as JSON.
+// jsonType builds a regex-matched converter for JSON columns: scan into interface{},
+// render as JSON. Strings and bytes are taken as already encoded JSON.
 func jsonType(name, pattern string) sqlutil.Converter {
 	return regexConverter(name, pattern, reflect.TypeFor[any](), data.FieldTypeJSON, jsonConverter)
+}
+
+// jsonValueType builds a regex-matched converter for the other types rendered as JSON
+// (Tuple, Variant, Dynamic, Array, Map), whose strings and bytes are plain values.
+func jsonValueType(name, pattern string) sqlutil.Converter {
+	return regexConverter(name, pattern, reflect.TypeFor[any](), data.FieldTypeJSON, jsonValueConverter)
 }
 
 // named builds a converter matched by its exact type name (InputTypeName == dbType).

@@ -900,6 +900,17 @@ func TestArrayInt64(t *testing.T) {
 	}
 }
 
+func TestArrayUInt8(t *testing.T) {
+	for name, protocol := range Protocols {
+		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {
+			conn, close := setupTest(t, "col1 Array(UInt8)", protocol, nil)
+			defer close(t)
+			insertData(t, conn, []uint8{49, 50})
+			checkRows(t, conn, 1, json.RawMessage(`[49,50]`))
+		})
+	}
+}
+
 func TestArrayNullableInt64(t *testing.T) {
 	for name, protocol := range Protocols {
 		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {
@@ -1136,6 +1147,32 @@ func TestConvertUUID(t *testing.T) {
 			insertData(t, conn, val)
 			checkRows(t, conn, 1, &val)
 		})
+	}
+}
+
+func TestConvertSimpleAggregateFunctionRenderedAsJSON(t *testing.T) {
+	uuid := "417ddc5d-e556-4d27-95dd-a34d84e46a50"
+	cases := []struct {
+		columnType string
+		value      interface{}
+		expected   string
+	}{
+		{"SimpleAggregateFunction(anyLast, LowCardinality(String))", "checkout", `"checkout"`},
+		{"SimpleAggregateFunction(anyLast, Enum8('info' = 1, 'error' = 2))", "error", `"error"`},
+		{"SimpleAggregateFunction(any, UUID)", uuid, `"` + uuid + `"`},
+		{"SimpleAggregateFunction(sum, UInt128)", big.NewInt(42), `42`},
+		{"SimpleAggregateFunction(sum, Decimal(38, 2))", decimal.New(425, -1), `42.5`},
+		{"SimpleAggregateFunction(groupArrayArray, Array(UInt8))", []uint8{1, 2}, `[1,2]`},
+	}
+	for name, protocol := range Protocols {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s using %s", tc.columnType, name), func(t *testing.T) {
+				conn, close := setupTest(t, "col1 "+tc.columnType, protocol, nil)
+				defer close(t)
+				insertData(t, conn, tc.value)
+				checkRows(t, conn, 1, json.RawMessage(tc.expected))
+			})
+		}
 	}
 }
 
