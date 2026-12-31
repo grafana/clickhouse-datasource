@@ -3,7 +3,7 @@ import { join } from 'path';
 import { expect, test, DashboardPage } from '@grafana/plugin-e2e';
 import type { E2ESelectorGroups } from '@grafana/plugin-e2e';
 import type { Locator, Page } from '@playwright/test';
-import { skipFixtureTestsOnCloud } from '../helpers/env';
+import { DATASOURCE_UID, FIXTURE_FROM_ISO, FIXTURE_TO_ISO, PLUGIN_TYPE, skipFixtureTestsOnCloud } from '../helpers/env';
 import { QueryDataBody, rowCount } from '../helpers/queryResponse';
 
 // ---------------------------------------------------------------------------
@@ -208,5 +208,136 @@ test.describe('Ad hoc filter dashboard flow', () => {
     // seed.sql has one 'warn' row and two 'error' rows, so the regex keeps
     // three of the ten fixture rows.
     expect(rowCount(body)).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Values of a JSON path on a table that is not the configured logs or traces
+// table
+//
+// getTagValues bounds the value lookup of a JSON path there: by the dashboard
+// time range on a time column of the table keys, else to a sample of the
+// table, with a time cap. tests/fixtures/adhoc_json_values.sql has one table of
+// each kind, each with a `debug` level a day before the dashboard range.
+// ---------------------------------------------------------------------------
+
+const datasource = { type: PLUGIN_TYPE, uid: DATASOURCE_UID };
+
+// A dashboard that scopes the ad hoc filters to `table`, over the fixture range.
+const jsonValuesDashboard = (table: string) => ({
+  uid: `e2e-adhoc-${table}`,
+  title: `E2E ad hoc filter values on ${table}`,
+  timezone: 'utc',
+  schemaVersion: 39,
+  time: { from: FIXTURE_FROM_ISO, to: FIXTURE_TO_ISO },
+  templating: {
+    list: [
+      { type: 'constant', name: 'clickhouse_adhoc_query', query: `e2e_test.${table}`, hide: 2 },
+      { type: 'adhoc', name: 'adhoc_filters', label: FILTERS_VARIABLE_LABEL, datasource, filters: [] },
+    ],
+  },
+  panels: [
+    {
+      id: 1,
+      type: 'table',
+      title: table,
+      gridPos: { x: 0, y: 0, w: 24, h: 8 },
+      datasource,
+      targets: [
+        {
+          refId: 'A',
+          datasource,
+          editorType: 'sql',
+          format: 1,
+          queryType: 'table',
+          rawSql: `SELECT * FROM e2e_test.${table}`,
+        },
+      ],
+    },
+  ],
+});
+
+/**
+ * Resolve with the SQL of the next /api/ds/query request that reads
+ * `expression`, the value lookup of the filter being added. Call without await
+ * before the action that opens the value list, then await the result.
+ */
+function waitForValueLookupSql(page: Page, expression: string): Promise<string> {
+  return page
+    .waitForRequest(
+      (request) => request.url().includes('/api/ds/query') && (request.postData() ?? '').includes(expression)
+    )
+    .then((request) => {
+      const body: DsQueryRequestBody = request.postDataJSON();
+      return body.queries?.[0]?.rawSql ?? '';
+    });
+}
+
+test.describe('Ad hoc filter values of a JSON path on a table that is not configured', () => {
+  const tables = ['adhoc_json_by_time', 'adhoc_json_by_id'];
+
+  // Each test imports and deletes both dashboards, so the tests run one after the other.
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeEach(async ({ request }) => {
+    skipFixtureTestsOnCloud('adhoc_json_values.sql');
+    for (const table of tables) {
+      const created = await request.post('/api/dashboards/db', {
+        data: { dashboard: jsonValuesDashboard(table), overwrite: true },
+      });
+      expect(created.ok()).toBe(true);
+    }
+  });
+
+  test.afterEach(async ({ request }) => {
+    for (const table of tables) {
+      await request.delete(`/api/dashboards/uid/${jsonValuesDashboard(table).uid}`);
+    }
+  });
+
+  test('suggests the values in the dashboard time range on the time column of the table keys', async ({
+    gotoDashboardPage,
+    selectors,
+    page,
+  }) => {
+    const dashboardPage = await gotoDashboardPage({ uid: jsonValuesDashboard('adhoc_json_by_time').uid });
+    // Registered first: a Grafana version may look the values up as soon as the key is picked.
+    const lookup = waitForValueLookupSql(page, 'attributes.`level`::Nullable(String)');
+    await adHocFilterInput(dashboardPage, selectors).click();
+    await page.getByRole('option', { name: 'adhoc_json_by_time.attributes.`level`', exact: true }).click();
+    await operatorOption(page, '=').click();
+    const sql = await lookup;
+
+    // 2024-03-15 09:45 and 10:15 UTC, the dashboard time range.
+    expect(sql).toContain(
+      'AND "timestamp" >= fromUnixTimestamp(1710495900) AND "timestamp" <= fromUnixTimestamp(1710497700) LIMIT 1000 SETTINGS max_execution_time=5'
+    );
+    for (const level of ['info', 'error']) {
+      await expect(page.getByRole('option', { name: level, exact: true })).toBeVisible();
+    }
+    // The only `debug` row is a day before the range.
+    await expect(page.getByRole('option', { name: 'debug', exact: true })).toHaveCount(0);
+  });
+
+  test('suggests the values of a sample when the table keys use no time column', async ({
+    gotoDashboardPage,
+    selectors,
+    page,
+  }) => {
+    const dashboardPage = await gotoDashboardPage({ uid: jsonValuesDashboard('adhoc_json_by_id').uid });
+    // Registered first: a Grafana version may look the values up as soon as the key is picked.
+    const lookup = waitForValueLookupSql(page, 'attributes.`level`::Nullable(String)');
+    await adHocFilterInput(dashboardPage, selectors).click();
+    await page.getByRole('option', { name: 'adhoc_json_by_id.attributes.`level`', exact: true }).click();
+    await operatorOption(page, '=').click();
+    const sql = await lookup;
+
+    // The table has a time column, but the keys do not use it, so the lookup reads a sample.
+    expect(sql).toContain('LIMIT 100000) WHERE 1 LIMIT 1000 SETTINGS max_execution_time=5');
+    expect(sql).not.toContain('fromUnixTimestamp');
+    // A sample is not bounded by time, so the `debug` row a day before the range is suggested too.
+    for (const level of ['debug', 'info']) {
+      await expect(page.getByRole('option', { name: level, exact: true })).toBeVisible();
+    }
   });
 });

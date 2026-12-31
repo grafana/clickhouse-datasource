@@ -327,9 +327,9 @@ These issues affect the query builder's schema drop-downs and the SQL editor's a
 
 #### Column value suggestions time out on large tables
 
-**Symptoms:** Autocomplete suggestions for column values in the query builder are slow or return no results.
+**Symptoms:** Autocomplete suggestions for column values in the query builder, or in ad hoc filters on a `JSON` column, are slow or return no results.
 
-**Cause:** The plugin runs `SELECT DISTINCT` queries for each column with `SETTINGS max_execution_time=10`. On tables with millions of rows or high-cardinality columns, this query can time out before completing.
+**Cause:** The plugin runs `SELECT DISTINCT` queries for each column with `SETTINGS max_execution_time=5`. On tables with millions of rows or high-cardinality columns, this query can time out before completing.
 
 **Solution:**
 
