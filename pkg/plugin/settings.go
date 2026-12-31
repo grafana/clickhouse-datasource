@@ -91,19 +91,42 @@ type Settings struct {
 	// dropped unless a path is listed.
 	LogsAttributeColumnExclusions []string `json:"-"`
 
-	// SingleSourceTable is the table a Single source logs or traces data source reads, resolved
-	// the way the query builder resolves it, so the health check can confirm that it exists. Nil
+	// SingleSource is the database and tables a Single source data source reads, resolved the
+	// way the query editor resolves them, so the health check can confirm that they exist. Nil
 	// in All databases mode and when no table is set. Parsed from jsonData.configMode,
-	// jsonData.signalType, jsonData.defaultDatabase, jsonData.defaultTable and the logs or traces
-	// defaults.
-	SingleSourceTable *SourceTable `json:"-"`
+	// jsonData.signalType, jsonData.defaultDatabase, jsonData.defaultTable and the logs, traces
+	// or metrics settings.
+	SingleSource *SingleSource `json:"-"`
 }
 
-// SourceTable is a database and table the data source is configured to read.
-type SourceTable struct {
+// SingleSource is the database a Single source data source reads and the tables the query editor
+// reads from it: the table of a logs or traces source, or the table of each metric type.
+type SingleSource struct {
 	Database string
-	Table    string
+	Tables   []SourceTable
 }
+
+// SourceTable is a table the query editor reads. Required is false for a metric table left at its
+// exporter default name, which may be missing: a deployment that sends no summaries, for example,
+// may have no summary table, and the metrics editor skips a table that doesn't exist.
+type SourceTable struct {
+	Name     string
+	Required bool
+}
+
+// defaultMetricsTables are the settings key and the exporter default name of each metric table, as
+// in src/otel.ts.
+var defaultMetricsTables = []struct{ key, name string }{
+	{key: "gaugeTable", name: "otel_metrics_gauge"},
+	{key: "sumTable", name: "otel_metrics_sum"},
+	{key: "histogramTable", name: "otel_metrics_histogram"},
+	{key: "exponentialHistogramTable", name: "otel_metrics_exp_histogram"},
+	{key: "summaryTable", name: "otel_metrics_summary"},
+}
+
+// legacyExponentialHistogramTable is the exponential histogram table of exporter versions before
+// the metrics_tables option.
+const legacyExponentialHistogramTable = "otel_metrics_exponential_histogram"
 
 type CustomSetting struct {
 	Setting string `json:"setting"`
@@ -349,19 +372,21 @@ func LoadSettings(ctx context.Context, config backend.DataSourceInstanceSettings
 		}
 	}
 
-	if settings.SingleSourceTable, err = singleSourceTable(jsonData, settings.DefaultDatabase); err != nil {
+	if settings.SingleSource, err = singleSource(jsonData, settings.DefaultDatabase); err != nil {
 		return settings, err
 	}
 
 	return settings, settings.isValid()
 }
 
-// singleSourceTable resolves the table of a Single source data source as the frontend does
-// (getConfigMode and getSingleTableLocation): the signal's default database and table, falling
-// back to the data source's default database and table, and to the database "default". It
-// returns nil in All databases mode, for a signal type other than logs and traces, and when no
-// table is set, and an error when one of these settings is not a string.
-func singleSourceTable(jsonData map[string]interface{}, defaultDatabase string) (*SourceTable, error) {
+// singleSource resolves the database and tables of a Single source data source as the frontend
+// does (getConfigMode, getSingleTableLocation and getDefaultMetricsDatabase). The database is the
+// signal's default database, falling back to the data source's default database and to "default".
+// A logs or traces source reads the signal's default table, falling back to the data source's
+// default table, and a metrics source reads the metric tables. It returns nil in All databases
+// mode, for another signal type and when no table is set, and an error when one of these
+// settings is not a string.
+func singleSource(jsonData map[string]interface{}, defaultDatabase string) (*SingleSource, error) {
 	configMode, err := stringSetting(jsonData, "configMode")
 	if err != nil {
 		return nil, err
@@ -373,16 +398,12 @@ func singleSourceTable(jsonData map[string]interface{}, defaultDatabase string) 
 	if configMode == "" && signal != "" {
 		configMode = "single-table"
 	}
-	if configMode != "single-table" || (signal != "logs" && signal != "traces") {
+	if configMode != "single-table" || (signal != "logs" && signal != "traces" && signal != "metrics") {
 		return nil, nil
 	}
 
 	section, _ := jsonData[signal].(map[string]interface{})
 	database, err := stringSetting(section, "defaultDatabase")
-	if err != nil {
-		return nil, fmt.Errorf("%s settings: %w", signal, err)
-	}
-	table, err := stringSetting(section, "defaultTable")
 	if err != nil {
 		return nil, fmt.Errorf("%s settings: %w", signal, err)
 	}
@@ -392,6 +413,18 @@ func singleSourceTable(jsonData map[string]interface{}, defaultDatabase string) 
 	if database == "" {
 		database = "default"
 	}
+	source := &SingleSource{Database: database}
+
+	if signal == "metrics" {
+		if source.Tables, err = metricTables(section); err != nil {
+			return nil, fmt.Errorf("%s settings: %w", signal, err)
+		}
+		return source, nil
+	}
+	table, err := stringSetting(section, "defaultTable")
+	if err != nil {
+		return nil, fmt.Errorf("%s settings: %w", signal, err)
+	}
 	if table == "" {
 		if table, err = stringSetting(jsonData, "defaultTable"); err != nil {
 			return nil, err
@@ -400,7 +433,31 @@ func singleSourceTable(jsonData map[string]interface{}, defaultDatabase string) 
 	if table == "" {
 		return nil, nil
 	}
-	return &SourceTable{Database: database, Table: table}, nil
+	source.Tables = []SourceTable{{Name: table, Required: true}}
+	return source, nil
+}
+
+// metricTables lists the tables the metrics editor looks for (getConfiguredMetricTables and
+// resolveMetricTables): the table of each metric type, falling back to the exporter default name.
+// A name set in the settings is required. With the default exponential histogram name the editor
+// also takes the table of older exporters, so that one is listed too.
+func metricTables(section map[string]interface{}) ([]SourceTable, error) {
+	var tables []SourceTable
+	for _, table := range defaultMetricsTables {
+		name, err := stringSetting(section, table.key)
+		if err != nil {
+			return nil, err
+		}
+		if name = strings.TrimSpace(name); name != "" && name != table.name {
+			tables = append(tables, SourceTable{Name: name, Required: true})
+			continue
+		}
+		tables = append(tables, SourceTable{Name: table.name})
+		if table.key == "exponentialHistogramTable" {
+			tables = append(tables, SourceTable{Name: legacyExponentialHistogramTable})
+		}
+	}
+	return tables, nil
 }
 
 // loadHttpHeaders loads secure and plain text headers from the config

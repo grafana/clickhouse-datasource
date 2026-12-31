@@ -586,37 +586,40 @@ func TestLoadSettingsSetsEveryField(t *testing.T) {
 	}
 }
 
-func TestLoadSettingsSingleSourceTable(t *testing.T) {
+func TestLoadSettingsSingleSource(t *testing.T) {
+	table := func(database, name string) *SingleSource {
+		return &SingleSource{Database: database, Tables: []SourceTable{{Name: name, Required: true}}}
+	}
 	tests := []struct {
 		name     string
 		jsonData string
-		want     *SourceTable
+		want     *SingleSource
 		wantErr  string
 	}{
 		{
 			name:     "logs table and database",
 			jsonData: `"configMode": "single-table", "signalType": "logs", "logs": { "defaultDatabase": "otel", "defaultTable": "otel_logs" }`,
-			want:     &SourceTable{Database: "otel", Table: "otel_logs"},
+			want:     table("otel", "otel_logs"),
 		},
 		{
 			name:     "traces table and database",
 			jsonData: `"configMode": "single-table", "signalType": "traces", "traces": { "defaultDatabase": "otel", "defaultTable": "otel_traces" }`,
-			want:     &SourceTable{Database: "otel", Table: "otel_traces"},
+			want:     table("otel", "otel_traces"),
 		},
 		{
 			name:     "falls back to the default database and table of the data source",
 			jsonData: `"configMode": "single-table", "signalType": "logs", "defaultDatabase": "otel", "defaultTable": "otel_logs", "logs": {}`,
-			want:     &SourceTable{Database: "otel", Table: "otel_logs"},
+			want:     table("otel", "otel_logs"),
 		},
 		{
 			name:     "falls back to the database named default",
 			jsonData: `"configMode": "single-table", "signalType": "traces", "traces": { "defaultTable": "otel_traces" }`,
-			want:     &SourceTable{Database: "default", Table: "otel_traces"},
+			want:     table("default", "otel_traces"),
 		},
 		{
 			name:     "a signal type without a configuration mode is single source",
 			jsonData: `"signalType": "logs", "logs": { "defaultDatabase": "otel", "defaultTable": "otel_logs" }`,
-			want:     &SourceTable{Database: "otel", Table: "otel_logs"},
+			want:     table("otel", "otel_logs"),
 		},
 		{
 			name:     "all databases mode keeps its defaults out of the check",
@@ -663,6 +666,56 @@ func TestLoadSettingsSingleSourceTable(t *testing.T) {
 			name:     "all databases mode reads no signal settings",
 			jsonData: `"configMode": "classic", "signalType": "logs", "logs": { "defaultTable": 2026 }`,
 		},
+		{
+			name:     "metric tables with the exporter default names, none of them required",
+			jsonData: `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": "otel" }`,
+			want: &SingleSource{Database: "otel", Tables: []SourceTable{
+				{Name: "otel_metrics_gauge"},
+				{Name: "otel_metrics_sum"},
+				{Name: "otel_metrics_histogram"},
+				{Name: "otel_metrics_exp_histogram"},
+				{Name: "otel_metrics_exponential_histogram"},
+				{Name: "otel_metrics_summary"},
+			}},
+		},
+		{
+			name: "metric table names set in the settings are required",
+			jsonData: `"configMode": "single-table", "signalType": "metrics", "defaultDatabase": "otel",
+				"metrics": { "gaugeTable": " gauges ", "sumTable": "otel_metrics_sum", "exponentialHistogramTable": "exp_histograms", "summaryTable": " " }`,
+			want: &SingleSource{Database: "otel", Tables: []SourceTable{
+				{Name: "gauges", Required: true},
+				{Name: "otel_metrics_sum"},
+				{Name: "otel_metrics_histogram"},
+				{Name: "exp_histograms", Required: true},
+				{Name: "otel_metrics_summary"},
+			}},
+		},
+		{
+			name:     "metrics fall back to the database named default",
+			jsonData: `"signalType": "metrics", "metrics": { "histogramTable": "histograms" }`,
+			want: &SingleSource{Database: "default", Tables: []SourceTable{
+				{Name: "otel_metrics_gauge"},
+				{Name: "otel_metrics_sum"},
+				{Name: "histograms", Required: true},
+				{Name: "otel_metrics_exp_histogram"},
+				{Name: "otel_metrics_exponential_histogram"},
+				{Name: "otel_metrics_summary"},
+			}},
+		},
+		{
+			name:     "a metrics database that is not a string",
+			jsonData: `"configMode": "single-table", "signalType": "metrics", "metrics": { "defaultDatabase": false }`,
+			wantErr:  "metrics settings: could not parse defaultDatabase value: expected a string, got bool",
+		},
+		{
+			name:     "a metric table name that is not a string",
+			jsonData: `"configMode": "single-table", "signalType": "metrics", "metrics": { "summaryTable": 1 }`,
+			wantErr:  "metrics settings: could not parse summaryTable value: expected a string, got float64",
+		},
+		{
+			name:     "all databases mode reads no metrics settings",
+			jsonData: `"configMode": "classic", "signalType": "metrics", "metrics": { "gaugeTable": 1 }`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -674,7 +727,7 @@ func TestLoadSettingsSingleSourceTable(t *testing.T) {
 				return
 			}
 			assert.NoError(t, err)
-			assert.Equal(t, tt.want, settings.SingleSourceTable)
+			assert.Equal(t, tt.want, settings.SingleSource)
 		})
 	}
 }

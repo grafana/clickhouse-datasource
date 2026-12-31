@@ -65,7 +65,8 @@ func TestQuoteIdentifier(t *testing.T) {
 	assert.Equal(t, "`a\\\\b`", quoteIdentifier(`a\b`))
 }
 
-func TestCheckSingleSourceTableWithoutTable(t *testing.T) {
-	assert.Nil(t, checkSingleSourceTable(context.Background(), nil, &SourceTable{Database: "otel", Table: "otel_logs"}))
-	assert.Nil(t, checkSingleSourceTable(context.Background(), nil, nil))
+func TestCheckSingleSourceWithoutSource(t *testing.T) {
+	source := &SingleSource{Database: "otel", Tables: []SourceTable{{Name: "otel_logs", Required: true}}}
+	assert.Nil(t, checkSingleSource(context.Background(), nil, source))
+	assert.Nil(t, checkSingleSource(context.Background(), nil, nil))
 }
