@@ -361,6 +361,49 @@ describe('transformQueryResponseWithTraceAndLogLinks', () => {
     return [request, response];
   };
 
+  it('highlights literal log searches by refId even without a trace field', async () => {
+    const [request, response] = buildTestRequestResponse({
+      queryType: QueryType.Logs,
+      meta: { logMessageLike: String.raw`error [a.b]+ (x)? $5\path` },
+    });
+    const first = request.targets[0] as CHBuilderQuery;
+    request.targets.push({
+      ...first,
+      refId: 'B',
+      builderOptions: { ...first.builderOptions, meta: { logMessageLike: 'timed out' } },
+    });
+    response.data = ['B', 'A', 'B'].map((refId) => ({ refId, fields: [], length: 0, meta: { limit: 10 } }));
+
+    const { data } = await transformQueryResponseWithTraceAndLogLinks(newMockDatasource(), request, response);
+
+    expect(data.map((frame) => frame.meta)).toEqual([
+      { limit: 10, searchWords: ['timed out'] },
+      { limit: 10, searchWords: [String.raw`error \[a\.b\]\+ \(x\)\? \$5\\path`] },
+      { limit: 10, searchWords: ['timed out'] },
+    ]);
+  });
+
+  it('leaves empty searches, unrelated queries and unmatched frames alone', async () => {
+    const [request, response] = buildTestRequestResponse({ queryType: QueryType.Logs, meta: { logMessageLike: '' } });
+    const first = request.targets[0] as CHBuilderQuery;
+    const meta = { logMessageLike: 'ignored' };
+    request.targets.push(
+      { ...first, refId: 'B', builderOptions: { ...first.builderOptions, queryType: QueryType.Traces, meta } },
+      {
+        refId: 'C',
+        editorType: EditorType.SQL,
+        rawSql: 'SELECT 1',
+        pluginVersion: '',
+        meta: { builderOptions: { ...first.builderOptions, meta } },
+      }
+    );
+    response.data = ['A', 'B', 'C', 'D'].map((refId) => ({ refId, fields: [], length: 0 }));
+
+    const { data } = await transformQueryResponseWithTraceAndLogLinks(newMockDatasource(), request, response);
+
+    expect(data.map((frame) => frame.meta)).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
   it('inserts links into trace query. Copy trace columns, default log columns.', async () => {
     const mockDatasource = newMockDatasource();
     configureOtelLogs(mockDatasource);

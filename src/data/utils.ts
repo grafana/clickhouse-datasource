@@ -1,3 +1,4 @@
+import { escapeRegExp } from 'lodash';
 import {
   CoreApp,
   DataFrame,
@@ -455,6 +456,14 @@ export const transformQueryResponseWithTraceAndLogLinks = async (
     }
 
     const originalBuilderOptions = getBuilderOptions(originalQuery);
+
+    if (originalQuery.editorType === EditorType.Builder && originalBuilderOptions?.queryType === QueryType.Logs) {
+      const search = originalBuilderOptions.meta?.logMessageLike;
+      if (search) {
+        // Explore interprets each search word as a regular expression.
+        frame.meta = { ...frame.meta, searchWords: [escapeRegExp(search)] };
+      }
+    }
 
     const traceField = frame.fields.find(isTraceIdField);
     if (!traceField) {
