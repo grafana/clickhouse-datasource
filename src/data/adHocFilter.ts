@@ -251,6 +251,10 @@ export class AdHocFilter {
       .map(({ filter: f, expression }, i) => {
         const value = escapeValueBasedOnOperator(f.value, f.operator, f.values);
         const condition = i !== rendered.length - 1 ? toCondition(f.condition) : '';
+        // ClickHouse has no `NOT REGEXP` operator, so "Does not match regex" negates the REGEXP test.
+        if (f.operator === '!~') {
+          return ` NOT (${expression} REGEXP ${value}) ${condition}`;
+        }
         const operator = convertOperatorToClickHouseOperator(f.operator);
         return ` ${expression} ${operator} ${value} ${condition}`;
       })
@@ -581,15 +585,12 @@ function parseInListItems(raw: string): string[] {
 }
 
 function convertOperatorToClickHouseOperator(operator: string): string {
-  // Grafana's "Matches regex" (=~) and "Does not match regex" (!~) are regex
-  // operators, so map them to ClickHouse's REGEXP. Using ILIKE here produced
-  // semantically wrong filters and prevented index usage for indexed columns
-  // (see grafana/clickhouse-datasource#1443).
+  // Grafana's "Matches regex" (=~) is a regex operator, so map it to ClickHouse's
+  // REGEXP. Using ILIKE here produced semantically wrong filters and prevented
+  // index usage for indexed columns (see grafana/clickhouse-datasource#1443).
+  // renderFilters negates REGEXP for "Does not match regex" (!~).
   if (operator === '=~') {
     return 'REGEXP';
-  }
-  if (operator === '!~') {
-    return 'NOT REGEXP';
   }
   // Grafana's multi-value ad-hoc operators ("Equals any of multiple values" /
   // "Not equal any of multiple values") send the literal symbols =| / !=|

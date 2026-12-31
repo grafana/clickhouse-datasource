@@ -8,16 +8,17 @@ import { runSqlAndGetBody } from '../helpers/sqlEditor';
 // Ad hoc regex-operator filter regression guards (#1443)
 //
 // Unit tests in src/data/adHocFilter.test.ts cover the JS-level mapping of
-// Grafana's `=~` / `!~` operators to ClickHouse `REGEXP` / `NOT REGEXP`
+// Grafana's `=~` / `!~` operators to ClickHouse `REGEXP` / `NOT (... REGEXP ...)`
 // and the exact `additional_table_filters={...}` shape AdHocFilter.apply()
-// produces. Those tests can't confirm that ClickHouse actually accepts
-// `REGEXP` and `NOT REGEXP` as a filter operator — only E2E can.
+// produces. Those tests can't confirm that ClickHouse actually accepts the
+// predicates; only E2E can.
 //
 // Each test below runs a plain `WHERE ... REGEXP ...` query against the
-// fixture to verify ClickHouse accepts the operator. If a future refactor
+// fixture to verify ClickHouse accepts the predicate. If a future refactor
 // silently reintroduces ILIKE (which is a LIKE pattern, not a regex), the
-// third test — which uses a regex-only pattern that matches nothing as a
-// LIKE — will fail.
+// third test, which uses a regex-only pattern that matches nothing as a
+// LIKE, will fail. adhocDashboard.spec.ts applies both operators through the
+// dashboard ad hoc picker.
 //
 // We deliberately avoid typing the full `SETTINGS additional_table_filters={...}`
 // shape through the Monaco editor because Monaco auto-closes `{`, which
@@ -47,13 +48,11 @@ test.describe('Ad hoc regex operator filters', () => {
     expect(messages).toEqual(['Request received', 'Request processed']);
   });
 
-  test('NOT REGEXP returns the complement', async ({ page, explorePage }) => {
+  test('a negated REGEXP returns the complement', async ({ page, explorePage }) => {
     await page.goto(exploreUrl({ from: FIXTURE_FROM_ISO, to: FIXTURE_TO_ISO }));
-    // 10 rows in the fixture, 2 start with "Request", so 8 remain.
-    // Parenthesize the predicate so the `NOT` keyword is not immediately
-    // followed by `REGEXP` — Monaco's SQL autocomplete tends to offer
-    // keyword suggestions after `NOT ` and can swallow/mangle the next
-    // token when typed via page.keyboard.type().
+    // 10 rows in the fixture, 2 start with "Request", so 8 remain. The
+    // predicate has the shape the ad hoc filter emits for `!~`: ClickHouse has
+    // no `NOT REGEXP` operator.
     const body = await runSqlAndGetBody(
       page,
       explorePage,

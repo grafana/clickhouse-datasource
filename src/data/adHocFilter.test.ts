@@ -234,14 +234,15 @@ describe('AdHocManager', () => {
     );
   });
 
-  it('apply ad hoc filter converts "!~" to "NOT REGEXP"', () => {
+  // ClickHouse has no `NOT REGEXP` operator: `key NOT REGEXP 'val'` is a syntax error.
+  it('apply ad hoc filter converts "!~" to a negated REGEXP', () => {
     const ahm = new AdHocFilter();
     ahm.setTargetTableFromQuery('SELECT * FROM foo');
     const val = ahm.apply('SELECT stuff FROM foo WHERE col = test', [
       { key: 'key', operator: '!~', value: 'val' },
     ] as AdHocVariableFilter[]);
     expect(val).toEqual(
-      `SELECT stuff FROM foo WHERE col = test\nsettings additional_table_filters={'foo' : ' key NOT REGEXP \\'val\\' '}`
+      `SELECT stuff FROM foo WHERE col = test\nsettings additional_table_filters={'foo' : ' NOT (key REGEXP \\'val\\') '}`
     );
   });
 
@@ -585,7 +586,16 @@ describe('AdHocManager', () => {
     it('builds filter string with negated regex operator', () => {
       const ahm = new AdHocFilter();
       const result = ahm.buildFilterString([{ key: 'key', operator: '!~', value: 'val' }] as AdHocVariableFilter[]);
-      expect(result).toEqual(" key NOT REGEXP \\'val\\' ");
+      expect(result).toEqual(" NOT (key REGEXP \\'val\\') ");
+    });
+
+    it('joins a negated regex filter to the next filter', () => {
+      const ahm = new AdHocFilter();
+      const result = ahm.buildFilterString([
+        { key: 'a', operator: '!~', value: 'x' },
+        { key: 'b', operator: '=', value: 'y' },
+      ] as AdHocVariableFilter[]);
+      expect(result).toEqual(" NOT (a REGEXP \\'x\\') AND b = \\'y\\' ");
     });
 
     it('two-layer escapes a backslash in a regex value so the pattern reaches ClickHouse literally', () => {
