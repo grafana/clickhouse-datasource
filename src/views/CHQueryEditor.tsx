@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CoreApp, QueryEditorProps } from '@grafana/data';
 import { Datasource } from 'data/CHDatasource';
 import { EditorTypeSwitcher } from 'components/queryBuilder/EditorTypeSwitcher';
@@ -15,6 +15,7 @@ import { QueryBuilderOptions } from 'types/queryBuilder';
 import { pluginVersion } from 'utils/version';
 import { migrateCHQuery } from 'data/migration';
 import useHasTraceTimestampTable from 'hooks/useHasTraceTimestampTable';
+import useColumns from 'hooks/useColumns';
 import {
   buildCompactQueryDefaults,
   isSameQueryOptions,
@@ -143,6 +144,11 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
     }
   }, [builderOptions, builderOptionsDispatch, propBuilderOptions]);
 
+  // The table's column names tell the generator which names to quote and which are typed expressions to leave
+  // as written. Until they load it falls back to its character rules.
+  const tableColumns = useColumns(props.datasource, builderOptions.database || '', builderOptions.table || '');
+  const knownColumns = useMemo(() => new Set(tableColumns.map((c) => c.name)), [tableColumns]);
+
   const isCarriedOver = Boolean(
     singleTableMode && signalType && shouldConvertCarriedOverQuery(builderOptions, props.datasource, signalType, app)
   );
@@ -226,7 +232,7 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
       ...query,
       pluginVersion,
       editorType: EditorType.Builder,
-      rawSql: generateSql(builderOptions),
+      rawSql: generateSql(builderOptions, knownColumns),
       builderOptions,
       format: mapQueryBuilderOptionsToGrafanaFormat(builderOptions),
     });
@@ -242,12 +248,12 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
         ...query,
         pluginVersion,
         editorType: EditorType.Builder,
-        rawSql: generateSql(newOptions),
+        rawSql: generateSql(newOptions, knownColumns),
         builderOptions: newOptions,
         format: mapQueryBuilderOptionsToGrafanaFormat(newOptions),
       });
     },
-    [onChange, query]
+    [onChange, query, knownColumns]
   );
 
   const onMinIntervalChange = useCallback(
