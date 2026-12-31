@@ -1,5 +1,27 @@
 # Changelog
 
+## [4.27.0](https://github.com/grafana/clickhouse-datasource/compare/v4.26.0...v4.27.0) (2026-12-31)
+
+
+### 🎉 Features
+
+* **query-builder:** suggest the values of JSON paths in filters ([#2480](https://github.com/grafana/clickhouse-datasource/issues/2480)) ([6964ea1](https://github.com/grafana/clickhouse-datasource/commit/6964ea1f7dd43ba21fea6c1f19dc95105199eef4))
+
+
+### 🐛 Bug Fixes
+
+* **deps:** bump Go to 1.27.5 ([#2566](https://github.com/grafana/clickhouse-datasource/issues/2566)) ([bf9f9cf](https://github.com/grafana/clickhouse-datasource/commit/bf9f9cffab188114f9b96e19b9fd8761fa663aaf))
+* **macros:** honour backslash-escaped quotes in macro arguments ([#2516](https://github.com/grafana/clickhouse-datasource/issues/2516)) ([906b182](https://github.com/grafana/clickhouse-datasource/commit/906b182bdaa8974febbc1a2d0d0e534588313354))
+* **migration:** ignore v3 builder options that are not arrays ([#2510](https://github.com/grafana/clickhouse-datasource/issues/2510)) ([c3206e7](https://github.com/grafana/clickhouse-datasource/commit/c3206e7137ddf42216512d4ee4d7b6a00e8ede66))
+* **query-builder:** keep decimal and boolean values when reading SQL back ([#2508](https://github.com/grafana/clickhouse-datasource/issues/2508)) ([438fb59](https://github.com/grafana/clickhouse-datasource/commit/438fb594edee7abd242f83a294ebcb0241b7fbba))
+* **query-builder:** keep the LIMIT of a query a whole number ([#2511](https://github.com/grafana/clickhouse-datasource/issues/2511)) ([df5f93f](https://github.com/grafana/clickhouse-datasource/commit/df5f93fae52158ea05da7d83a4ff849cf4b7bdff))
+* **query-builder:** skip Array and Tuple columns when picking a default time column ([#2512](https://github.com/grafana/clickhouse-datasource/issues/2512)) ([bd13130](https://github.com/grafana/clickhouse-datasource/commit/bd13130e2339f5353f9e12e4ae49c1bf1b3968ec))
+
+
+### 📝 Documentation
+
+* **logs:** document JSON log bodies and unflattened attribute columns ([#2316](https://github.com/grafana/clickhouse-datasource/issues/2316)) ([33a973b](https://github.com/grafana/clickhouse-datasource/commit/33a973b037e7c3df7be41f0701d60fdb1e1fa0cd))
+
 ## [4.26.0](https://github.com/grafana/clickhouse-datasource/compare/v4.25.0...v4.26.0) (2026-12-18)
 
 
