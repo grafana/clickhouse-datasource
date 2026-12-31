@@ -119,6 +119,15 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
   // after the later ones and must not be taken for an outside change, or the editor reverts to it,
   // sends it again, and the two steps chase each other without end.
   const sentBuilderOptions = useRef<QueryBuilderOptions[]>([]);
+  const rememberSent = useCallback((options: QueryBuilderOptions) => {
+    // Grafana only hands back what is new to it. A copy of what it has, or is about to have, would stay
+    // here for good: when the browser's Back restored that query, the editor would take it for its own
+    // change, and the filter bar would keep a filter that the results no longer have.
+    const latest = sentBuilderOptions.current.at(-1) ?? lastPropBuilderOptions.current;
+    if (!latest || !isSameQueryOptions(options, latest)) {
+      sentBuilderOptions.current = [...sentBuilderOptions.current.slice(-49), options];
+    }
+  }, []);
   useEffect(() => {
     if (!propBuilderOptions) {
       lastPropBuilderOptions.current = undefined;
@@ -221,7 +230,7 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
       return;
     }
 
-    sentBuilderOptions.current = [...sentBuilderOptions.current.slice(-49), builderOptions];
+    rememberSent(builderOptions);
     onChange({
       ...query,
       pluginVersion,
@@ -237,7 +246,7 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
 
   const onQueryChange = useCallback(
     (newOptions: QueryBuilderOptions) => {
-      sentBuilderOptions.current = [...sentBuilderOptions.current.slice(-49), newOptions];
+      rememberSent(newOptions);
       onChange({
         ...query,
         pluginVersion,
@@ -247,7 +256,7 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
         format: mapQueryBuilderOptionsToGrafanaFormat(newOptions),
       });
     },
-    [onChange, query]
+    [onChange, query, rememberSent]
   );
 
   const onMinIntervalChange = useCallback(

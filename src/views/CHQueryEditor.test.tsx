@@ -1,10 +1,10 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { CHQueryEditor } from './CHQueryEditor';
 import * as ui from '@grafana/ui';
 import { mockDatasource, newMockDatasource } from '__mocks__/datasource';
-import { CHQuery, EditorType } from 'types/sql';
+import { CHBuilderQuery, CHQuery, EditorType } from 'types/sql';
 import { ColumnHint, FilterOperator, QueryType } from 'types/queryBuilder';
 import { pluginVersion } from 'utils/version';
 import { selectors } from 'selectors';
@@ -755,6 +755,90 @@ describe('Query Editor', () => {
         errorSpy.mockRestore();
       }
     );
+
+    // Explore gives a query that it changes a new key. A query that it restores from the URL has no key, and no
+    // undefined properties either.
+    it('shows the filters of the query again after going back twice in Explore', async () => {
+      const datasource = singleTableLogsDatasource();
+      // The editor sends its defaults again once the columns of the table are known.
+      datasource.fetchColumns = jest.fn(() =>
+        Promise.resolve(
+          ['Timestamp', 'SeverityText', 'Body', 'ServiceName'].map((name) => ({
+            name,
+            type: 'String',
+            picklistValues: [],
+          }))
+        )
+      );
+      // What Explore passes for a new query: no builder options yet, so the editor sends the defaults.
+      const newQuery = { refId: 'A' } as CHQuery;
+      let current = newQuery;
+      let replaceQuery: (next: CHQuery) => void = () => undefined;
+      const ExploreRow = () => {
+        const [query, setQuery] = React.useState<CHQuery>(newQuery);
+        current = query;
+        replaceQuery = setQuery;
+        return (
+          <CHQueryEditor
+            app={CoreApp.Explore}
+            query={query}
+            onChange={setQuery}
+            onRunQuery={jest.fn()}
+            datasource={datasource}
+          />
+        );
+      };
+      const filterBar = () => within(screen.getByTestId('compact-filter-bar'));
+      const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      const goBackTo = (query: CHQuery) =>
+        act(() => replaceQuery(JSON.parse(JSON.stringify({ ...query, key: undefined }))));
+      const addFilter = async (key: string, value: string, queryKey: string) => {
+        const { builderOptions } = current as CHBuilderQuery;
+        const filter = {
+          condition: 'AND',
+          key,
+          type: 'string',
+          filterType: 'custom',
+          operator: FilterOperator.Equals,
+          value,
+          mapKey: undefined,
+        };
+        act(() =>
+          replaceQuery({
+            ...current,
+            key: queryKey,
+            builderOptions: { ...builderOptions, filters: [...(builderOptions.filters ?? []), filter] },
+          } as CHQuery)
+        );
+        await settle();
+      };
+
+      render(<ExploreRow />);
+      await settle();
+      const visited = [current];
+      await addFilter('SeverityText', 'error', 'Q-1');
+      visited.push(current);
+      await addFilter('ServiceName', 'checkout', 'Q-2');
+      expect(filterBar().getByText('SeverityText')).toBeInTheDocument();
+      expect(filterBar().getByText('ServiceName')).toBeInTheDocument();
+
+      goBackTo(visited[1]);
+      await settle();
+      expect(filterBar().getByText('SeverityText')).toBeInTheDocument();
+      expect(filterBar().queryByText('ServiceName')).not.toBeInTheDocument();
+
+      goBackTo(visited[0]);
+      await settle();
+      expect(filterBar().queryByText('SeverityText')).not.toBeInTheDocument();
+
+      // Forward right away, and back once more: the same queries again, as fast as someone can click.
+      goBackTo(visited[1]);
+      await settle();
+      expect(filterBar().getByText('SeverityText')).toBeInTheDocument();
+      goBackTo(visited[0]);
+      await settle();
+      expect(filterBar().queryByText('SeverityText')).not.toBeInTheDocument();
+    });
 
     it('records nothing outside Explore, so saved queries do not change', async () => {
       const datasource = singleTableLogsDatasource();
