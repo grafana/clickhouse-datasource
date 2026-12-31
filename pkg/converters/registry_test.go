@@ -197,6 +197,39 @@ func TestJSONValueConverters(t *testing.T) {
 	}
 }
 
+// TestJSONRenderedValues covers arrays and SimpleAggregateFunction columns that are rendered
+// as JSON. Except for Decimal and JSON, their strings and bytes are plain values.
+func TestJSONRenderedValues(t *testing.T) {
+	cases := []struct {
+		name       string
+		columnType string
+		value      any
+		want       string
+	}{
+		{"Array(UInt8)", "Array(UInt8)", []uint8{1, 2}, `[1,2]`},
+		{"Array(UInt8) with ASCII digits", "Array(UInt8)", []uint8{49, 50}, `[49,50]`},
+		{"empty Array(UInt8)", "Array(UInt8)", []uint8{}, `[]`},
+		{"SAF LowCardinality(String)", "SimpleAggregateFunction(anyLast, LowCardinality(String))", "checkout", `"checkout"`},
+		{"SAF LowCardinality(String) with digits", "SimpleAggregateFunction(anyLast, LowCardinality(String))", "12", `"12"`},
+		{"SAF LowCardinality(Nullable(String))", "SimpleAggregateFunction(anyLast, LowCardinality(Nullable(String)))", ref("checkout"), `"checkout"`},
+		{"SAF Enum8", "SimpleAggregateFunction(anyLast, Enum8('info' = 1))", "info", `"info"`},
+		{"SAF UUID", "SimpleAggregateFunction(any, UUID)", "61f0c404-5cb3-11e7-907b-a6006ad3dba0", `"61f0c404-5cb3-11e7-907b-a6006ad3dba0"`},
+		{"SAF UInt128", "SimpleAggregateFunction(sum, UInt128)", *big.NewInt(42), `42`},
+		{"SAF Array(UInt8)", "SimpleAggregateFunction(groupArrayArray, Array(UInt8))", []uint8{1, 2}, `[1,2]`},
+		// The driver returns these two as text that is valid JSON already.
+		{"SAF Decimal", "SimpleAggregateFunction(sum, Decimal(38, 2))", "42.5", `42.5`},
+		{"SAF Nullable(Decimal)", "SimpleAggregateFunction(sum, Nullable(Decimal(38, 2)))", "42.5", `42.5`},
+		{"SAF JSON written as a string", "SimpleAggregateFunction(anyLast, JSON)", []byte(`{"a":1}`), `{"a":1}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := findByRegex(tc.columnType).FrameConverter.ConverterFunc(&tc.value)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got.(json.RawMessage)))
+		})
+	}
+}
+
 // TestJSONStringConverter covers the JSON passthrough path where the driver already
 // provides encoded bytes.
 func TestJSONStringConverter(t *testing.T) {

@@ -68,6 +68,33 @@ func jsonConverter(in any) (any, error) {
 	return json.RawMessage(jBytes), nil
 }
 
+// jsonValueConverter renders the values of non-JSON column types as JSON. jsonConverter
+// passes strings and bytes through as encoded JSON, but here a string is a plain value
+// (e.g. an Enum or UUID) and []uint8 is an Array(UInt8).
+func jsonValueConverter(in any) (any, error) {
+	if anyPtr, ok := in.(*any); ok {
+		in = *anyPtr
+	}
+
+	switch v := in.(type) {
+	case string, *string:
+		b, err := json.Marshal(v)
+		return json.RawMessage(b), err
+	case []uint8:
+		// Widen the elements, because encoding/json renders []uint8 as base64.
+		numbers := make([]uint16, len(v))
+		for i, n := range v {
+			numbers[i] = uint16(n)
+		}
+		return jsonConverter(numbers)
+	case big.Int:
+		// Only *big.Int implements json.Marshaler.
+		return jsonConverter(&v)
+	default:
+		return jsonConverter(in)
+	}
+}
+
 // sanitizeJSONMaxDepth bounds the recursion in sanitizeJSONFloats so a pathological
 // value (deep nesting or a reference cycle) cannot overflow the stack; past the
 // limit the value is returned as-is and the subsequent json.Marshal reports the error.
