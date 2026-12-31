@@ -2,7 +2,7 @@ import { AdHocVariableFilter } from '@grafana/data';
 import { Lexer } from 'ch-parser/lexer';
 import { TokenType } from 'ch-parser/types';
 import { getTable } from './ast';
-import { buildJSONPathAccess, parseJSONAdhocKey, quoteColumnIfUnsafe } from './jsonPath';
+import { buildJSONPathAccess, JSON_PATH_CAST, parseJSONAdhocKey, quoteColumnIfUnsafe } from './jsonPath';
 
 // OTel-standard Map columns. Retained as a fallback so behavior does not
 // regress when schema info has not been populated (e.g. in tests that
@@ -244,7 +244,16 @@ export class AdHocFilter {
       })
       .flatMap((filter) => {
         const resolved = this.resolve(filter, useJSON, scope, tableQualified);
-        return 'expression' in resolved ? [{ filter, expression: resolved.expression }] : [];
+        if (!('expression' in resolved)) {
+          return [];
+        }
+        // As in the query builder (see getFilters), a negated comparison reads a missing JSON path
+        // as an empty value.
+        const expression =
+          NEGATED_OPERATORS.has(filter.operator) && resolved.expression.endsWith(JSON_PATH_CAST)
+            ? `ifNull(${resolved.expression}, \\'\\')`
+            : resolved.expression;
+        return [{ filter, expression }];
       });
 
     return rendered
@@ -579,6 +588,9 @@ function parseInListItems(raw: string): string[] {
     )
     .filter((item) => item.length > 0);
 }
+
+/** Grafana's ad hoc operators that a row matches when it does not hold the value, such as `!=`. */
+const NEGATED_OPERATORS = new Set(['!=', '!~', '!=|']);
 
 function convertOperatorToClickHouseOperator(operator: string): string {
   // Grafana's "Matches regex" (=~) and "Does not match regex" (!~) are regex
