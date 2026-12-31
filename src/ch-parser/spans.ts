@@ -32,6 +32,8 @@ export interface SelectItem {
 export interface FromTarget {
   database?: string;
   table: string;
+  /** The name the FROM gives the table, as in `FROM otel_logs AS l` or `FROM otel_logs l`. */
+  alias?: string;
 }
 
 export interface TopLevelSelect {
@@ -73,7 +75,18 @@ export function unquoteIdentifier(text: string): string | undefined {
   return text;
 }
 
-const FROM_CLAUSE_TERMINATORS = ['WHERE', 'PREWHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'OFFSET', 'FORMAT'];
+// scanTopLevelSelect gives up on SETTINGS before it reads the FROM, so only fromClauseTarget meets it.
+const FROM_CLAUSE_TERMINATORS = [
+  'WHERE',
+  'PREWHERE',
+  'GROUP',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'FORMAT',
+  'SETTINGS',
+];
 
 function endsFromClause(token: Token): boolean {
   return token.type === TokenType.Semicolon || FROM_CLAUSE_TERMINATORS.some((k) => token.matchKeyword(k));
@@ -153,13 +166,16 @@ function parseFromTarget(topLevel: DepthToken[], fromIndex: number, withNames: S
     return undefined;
   }
 
+  let alias: string | undefined;
   if (i < topLevel.length && topLevel[i].token.matchKeyword('AS')) {
     i++;
     if (i >= topLevel.length || !isIdentifier(topLevel[i].token)) {
       return undefined;
     }
+    alias = unquoteIdentifier(topLevel[i].token.text);
     i++;
   } else if (i < topLevel.length && isIdentifier(topLevel[i].token)) {
+    alias = unquoteIdentifier(topLevel[i].token.text);
     i++;
   }
 
@@ -171,10 +187,40 @@ function parseFromTarget(topLevel: DepthToken[], fromIndex: number, withNames: S
     return undefined;
   }
 
+  const named = alias === undefined ? {} : { alias };
   if (parts.length === 2) {
-    return { database: parts[0], table: parts[1] };
+    return { database: parts[0], table: parts[1], ...named };
   }
-  return withNames.has(parts[0]) ? undefined : { table: parts[0] };
+  return withNames.has(parts[0]) ? undefined : { table: parts[0], ...named };
+}
+
+/**
+ * The table that the FROM at offset `begin` of `sql` reads, read like the FROM of
+ * scanTopLevelSelect. Undefined unless the clause reads a single table, so a JOIN, a comma
+ * join or a subquery has none.
+ */
+export function fromClauseTarget(sql: string, begin: number): FromTarget | undefined {
+  const topLevel = withoutSample(lexWithDepth(sql.substring(begin)).filter((entry) => entry.depth === 0));
+  return topLevel[0]?.token.matchKeyword('FROM') ? parseFromTarget(topLevel, 0, new Set()) : undefined;
+}
+
+// A SAMPLE clause after the table, as in `SAMPLE 0.1` or `SAMPLE 1/10 OFFSET 1/2`, reads part of the same
+// table. It is dropped here only: scanTopLevelSelect keeps refusing it.
+function withoutSample(topLevel: DepthToken[]): DepthToken[] {
+  const sample = topLevel.findIndex((entry) => entry.token.matchKeyword('SAMPLE'));
+  if (sample < 0) {
+    return topLevel;
+  }
+  let end = sample + 1;
+  while (
+    end < topLevel.length &&
+    (topLevel[end].token.type === TokenType.Number ||
+      topLevel[end].token.type === TokenType.Slash ||
+      topLevel[end].token.matchKeyword('OFFSET'))
+  ) {
+    end++;
+  }
+  return [...topLevel.slice(0, sample), ...topLevel.slice(end)];
 }
 
 function isIdentifier(token: Token): boolean {
@@ -191,7 +237,8 @@ interface DepthToken {
   depth: number;
 }
 
-function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[] {
+// The items of a select list, split at the commas at `baseDepth`, without a leading DISTINCT.
+function selectItemGroups(tokens: DepthToken[], baseDepth: number): DepthToken[][] {
   const groups: DepthToken[][] = [];
   let current: DepthToken[] = [];
   for (const entry of tokens) {
@@ -208,7 +255,12 @@ function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[]
     while (group.length && group[0].token.matchKeyword('DISTINCT')) {
       group = group.slice(1);
     }
+    return group;
+  });
+}
 
+function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[] {
+  return selectItemGroups(tokens, baseDepth).map((group) => {
     if (group.length === 1 && group[0].token.type === TokenType.Asterisk) {
       return { wildcard: true };
     }
@@ -249,7 +301,35 @@ function parseSelectItems(tokens: DepthToken[], baseDepth: number): SelectItem[]
  * queries the user is still typing.
  */
 export function selectListItems(sql: string, begin: number, end: number): SelectItem[] {
-  const lexer = new Lexer(sql.substring(begin, end));
+  return parseSelectItems(lexWithDepth(sql.substring(begin, end)), 0);
+}
+
+/** A select list item written `<expression> AS <alias>`. */
+export interface AliasedSelectItem {
+  alias: string;
+  /** The tokens before AS, without comments. Their positions count from the start of the list. */
+  expression: Token[];
+}
+
+/**
+ * The items of the select list between `begin` and `end` of `sql` that define an alias, read as
+ * selectListItems reads them, so autocomplete and ad hoc filters agree on a query's aliases.
+ */
+export function aliasedSelectItems(sql: string, begin: number, end: number): AliasedSelectItem[] {
+  const tokens = lexWithDepth(sql.substring(begin, end));
+  const items = parseSelectItems(tokens, 0);
+  return selectItemGroups(tokens, 0).flatMap((group, i) => {
+    const asIndex = group.findIndex((entry) => entry.token.matchKeyword('AS') && entry.depth === 0);
+    const alias = items[i].outputName;
+    return asIndex > 0 && alias !== undefined
+      ? [{ alias, expression: group.slice(0, asIndex).map((entry) => entry.token) }]
+      : [];
+  });
+}
+
+// The significant tokens of `text` with their bracket depth, up to its end or a lexer error.
+function lexWithDepth(text: string): DepthToken[] {
+  const lexer = new Lexer(text);
   const tokens: DepthToken[] = [];
   let depth = 0;
   for (let token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken()) {
@@ -264,7 +344,7 @@ export function selectListItems(sql: string, begin: number, end: number): Select
       depth++;
     }
   }
-  return parseSelectItems(tokens, 0);
+  return tokens;
 }
 
 /** `LIMIT [+|-]n [, m] [WITH TIES] [OFFSET k [ROWS]] [FORMAT name] [;]`, running to end of input. */

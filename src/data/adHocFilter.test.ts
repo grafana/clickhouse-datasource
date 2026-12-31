@@ -1,5 +1,5 @@
 import { AdHocVariableFilter } from '@grafana/data';
-import { AdHocFilter, leftOutFiltersNotice } from './adHocFilter';
+import { AdHocFilter, aliasFilterNotice, leftOutFiltersNotice } from './adHocFilter';
 
 describe('AdHocManager', () => {
   it('apply ad hoc filter with no inner query and existing WHERE', () => {
@@ -807,7 +807,7 @@ describe('AdHocManager', () => {
       expect(val).not.toContain("`a'b`");
     });
   });
-  describe('columns a table does not have', () => {
+  describe('keys that are aliases, and columns a table does not have', () => {
     // The panels a dashboard "Filter for value" click reaches: a SQL logs panel that aliases
     // columns the way the docs recommend, and a traces panel on another table.
     const LOGS_SQL =
@@ -855,10 +855,55 @@ describe('AdHocManager', () => {
       );
     });
 
-    it('leaves a key that only names a SELECT alias out of the table it reads', () => {
+    it('filters the aliased column for a key that is an alias in the SELECT', () => {
       expect(withColumns().apply(LOGS_SQL, [level, service, eventName])).toEqual(
-        `${LOGS_SQL}\nsettings additional_table_filters={'otel.otel_logs' : ' ServiceName = \\'cart\\' AND LogAttributes[\\'event.name\\'] = \\'proxy.access\\' '}`
+        `${LOGS_SQL}\nsettings additional_table_filters={'otel.otel_logs' : ' SeverityText = \\'info\\' AND ServiceName = \\'cart\\' AND LogAttributes[\\'event.name\\'] = \\'proxy.access\\' '}`
       );
+      expect(new AdHocFilter().apply(LOGS_SQL, [level])).toEqual(
+        `${LOGS_SQL}\nsettings additional_table_filters={'otel.otel_logs' : ' SeverityText = \\'info\\' '}`
+      );
+    });
+
+    it('filters the aliased Map value', () => {
+      const val = new AdHocFilter().apply(LOGS_SQL, [
+        { key: 'pod', operator: '=', value: 'cart-1' },
+      ] as AdHocVariableFilter[]);
+      expect(val).toContain(
+        "additional_table_filters={'otel.otel_logs' : ' ResourceAttributes[\\'k8s.pod.name\\'] = \\'cart-1\\' '}"
+      );
+    });
+
+    it('wraps an aliased expression in parentheses and escapes its quotes', () => {
+      const sql =
+        "SELECT lower(SeverityText) AS level, if(SeverityNumber > 16, 'error', 'other') AS kind FROM otel_logs";
+      const val = new AdHocFilter().apply(sql, [
+        level,
+        { key: 'kind', operator: '!=', value: 'error' },
+      ] as AdHocVariableFilter[]);
+      expect(val).toContain(
+        "' (lower(SeverityText)) = \\'info\\' AND (if(SeverityNumber > 16, \\'error\\', \\'other\\')) != \\'error\\' '"
+      );
+    });
+
+    it('drops the FROM alias from the aliased expression', () => {
+      const val = new AdHocFilter().apply('SELECT l.SeverityText AS level FROM otel.otel_logs AS l', [level]);
+      expect(val).toContain("additional_table_filters={'otel.otel_logs' : ' SeverityText = \\'info\\' '}");
+    });
+
+    it('keeps filtering the column for a key that aliases an aggregate', () => {
+      // The Traces Explorer's Trace Search Results selects max(Duration) AS Duration.
+      const sql = 'SELECT TraceId, max(Duration) AS Duration FROM otel_traces GROUP BY TraceId';
+      const val = new AdHocFilter().apply(sql, [
+        { key: 'Duration', operator: '>', value: '1000' },
+      ] as AdHocVariableFilter[]);
+      expect(val).toContain("additional_table_filters={'otel_traces' : ' Duration > \\'1000\\' '}");
+    });
+
+    it('reads aliases only from a SELECT that reads the table itself', () => {
+      // The outer SELECT reads a subquery, so its `level` is not a column of otel_logs.
+      const sql = 'SELECT level FROM (SELECT SeverityText AS level FROM otel.otel_logs)';
+      expect(new AdHocFilter().apply(sql, [level])).toContain("' level = \\'info\\' '");
+      expect(withColumns().apply(sql, [level])).toEqual(sql);
     });
 
     it('keeps a filter on a Map key, a Nested column or a path into a column the table has', () => {
@@ -953,9 +998,19 @@ describe('AdHocManager', () => {
           { applies: false, reason: 'The filter is for table otel_logs, and the query reads otel.otel_traces.' },
           { applies: false, reason: 'The filter is incomplete or uses an unsupported operator.' },
         ]);
-        expect(ahm.applicability(LOGS_SQL, [level, eventName])).toEqual([
-          { applies: false, reason: 'otel.otel_logs has no column level.' },
-          { applies: true },
+        expect(ahm.applicability(LOGS_SQL, [level, eventName])).toEqual([{ applies: true }, { applies: true }]);
+      });
+
+      it('explains an aggregate alias that is not a column', () => {
+        const sql = 'SELECT ServiceName, count() AS spans FROM otel.otel_traces GROUP BY ServiceName';
+        expect(
+          withColumns().applicability(sql, [{ key: 'spans', operator: '>', value: '1' } as AdHocVariableFilter])
+        ).toEqual([
+          {
+            applies: false,
+            reason:
+              'In the query spans is an aggregate or another expression a table filter cannot test, and otel.otel_traces has no column spans.',
+          },
         ]);
       });
 
@@ -993,6 +1048,135 @@ describe('AdHocManager', () => {
       it('has no notice for a query that takes every filter', () => {
         expect(leftOutFiltersNotice([service], withColumns().applicability(TRACES_SQL, [service]))).toBeUndefined();
       });
+    });
+
+    describe('an alias whose expression a filter on the table cannot use', () => {
+      // `sev` is another alias of the SELECT, which a filter on the table can't see.
+      const ALIAS_OF_ALIAS = 'SELECT SeverityText AS sev, lower(sev) AS level FROM otel.otel_logs';
+
+      it('leaves the filter out when the table has no column of that name', () => {
+        const ahm = withColumns();
+        expect(ahm.apply(ALIAS_OF_ALIAS, [level])).toEqual(ALIAS_OF_ALIAS);
+        expect(ahm.applicability(ALIAS_OF_ALIAS, [level])).toEqual([
+          { applies: false, reason: 'In the query level is lower(sev), which reads the alias sev.' },
+        ]);
+      });
+
+      it('leaves out an alias that reads a name the table does not have', () => {
+        const sql = "WITH 'x' AS suffix SELECT concat(Body, suffix) AS text FROM otel.otel_logs";
+        const text = { key: 'text', operator: '=', value: 'a' } as AdHocVariableFilter;
+        expect(withColumns().applicability(sql, [text])).toEqual([
+          {
+            applies: false,
+            reason: 'In the query text is concat(Body, suffix), and otel.otel_logs has no column suffix.',
+          },
+        ]);
+      });
+
+      it('keeps filtering the column of that name, and says why', () => {
+        const sql = 'SELECT SeverityText AS sev, lower(sev) AS ServiceName FROM otel.otel_logs';
+        const ahm = withColumns();
+        expect(ahm.apply(sql, [service])).toContain(
+          "additional_table_filters={'otel.otel_logs' : ' ServiceName = \\'cart\\' '}"
+        );
+        expect(ahm.applicability(sql, [service])).toEqual([
+          {
+            applies: true,
+            note: 'tests the column ServiceName, because in the query ServiceName is lower(sev), which reads the alias sev.',
+          },
+        ]);
+      });
+
+      it('applies the filter as before when the table columns are unknown', () => {
+        expect(new AdHocFilter().apply(ALIAS_OF_ALIAS, [level])).toContain(
+          "additional_table_filters={'otel.otel_logs' : ' level = \\'info\\' '}"
+        );
+      });
+
+      it('reads no aliases from a comma join', () => {
+        const sql = 'SELECT b.name AS level FROM otel.otel_logs a, otel.services b';
+        expect(withColumns().applicability(sql, [level])).toEqual([
+          { applies: false, reason: 'otel.otel_logs has no column level.' },
+        ]);
+      });
+    });
+
+    it.each([
+      [
+        'a sampled table',
+        'SELECT upper(SeverityText) AS level, Body FROM otel.otel_logs SAMPLE 0.1',
+        level,
+        " (upper(SeverityText)) = \\'info\\' ",
+      ],
+      [
+        'EXTRACT',
+        'SELECT EXTRACT(HOUR FROM Timestamp) AS hr FROM otel.otel_logs',
+        { key: 'hr', operator: '=', value: '10' } as AdHocVariableFilter,
+        " (EXTRACT(HOUR FROM Timestamp)) = \\'10\\' ",
+      ],
+      [
+        'trim',
+        "SELECT trim(BOTH ' ' FROM ServiceName) AS svc FROM otel.otel_logs",
+        { key: 'svc', operator: '=', value: 'cart' } as AdHocVariableFilter,
+        " (trim(BOTH \\' \\' FROM ServiceName)) = \\'cart\\' ",
+      ],
+    ])('filters through an alias over %s', (_label, sql, filter, condition) => {
+      expect(withColumns().apply(sql, [filter])).toContain(
+        `additional_table_filters={'otel.otel_logs' : '${condition}'}`
+      );
+    });
+
+    describe('an alias that hides a column of the same name', () => {
+      const SHORT_SERVICE = 'SELECT substring(ServiceName, 1, 2) AS ServiceName, Body FROM otel.otel_logs';
+      const ca = { key: 'ServiceName', operator: '=', value: 'ca' } as AdHocVariableFilter;
+
+      it('tests the expression, as the query does, and says so', () => {
+        const ahm = withColumns();
+        expect(ahm.apply(SHORT_SERVICE, [ca])).toContain(
+          "additional_table_filters={'otel.otel_logs' : ' (substring(ServiceName, 1, 2)) = \\'ca\\' '}"
+        );
+        expect(ahm.applicability(SHORT_SERVICE, [ca])).toEqual([
+          {
+            applies: true,
+            note: "tests the query's ServiceName, substring(ServiceName, 1, 2), rather than the column, so a value listed for the column can match nothing.",
+          },
+        ]);
+      });
+
+      it('tests the expression without a note when the table columns are unknown', () => {
+        const ahm = new AdHocFilter();
+        expect(ahm.apply(SHORT_SERVICE, [ca])).toContain("' (substring(ServiceName, 1, 2)) = \\'ca\\' '");
+        expect(ahm.applicability(SHORT_SERVICE, [ca])).toEqual([{ applies: true }]);
+      });
+
+      it('filters the column for a key with the table name in front', () => {
+        const qualified = { key: 'otel_logs.ServiceName', operator: '=', value: 'cart' } as AdHocVariableFilter;
+        const ahm = withColumns();
+        expect(ahm.apply(SHORT_SERVICE, [qualified])).toContain(
+          "additional_table_filters={'otel.otel_logs' : ' ServiceName = \\'cart\\' '}"
+        );
+        expect(ahm.applicability(SHORT_SERVICE, [qualified])).toEqual([{ applies: true }]);
+      });
+
+      it.each([
+        ['the column itself', 'SELECT ServiceName AS ServiceName FROM otel.otel_logs'],
+        ['the column with the FROM alias', 'SELECT l.ServiceName AS ServiceName FROM otel.otel_logs AS l'],
+        ['the column with the table name', 'SELECT otel_logs.ServiceName AS ServiceName FROM otel.otel_logs'],
+      ])('leaves the filter as it was for an alias that is %s', (_label, sql) => {
+        const ahm = withColumns();
+        expect(ahm.apply(sql, [service])).toContain(
+          "additional_table_filters={'otel.otel_logs' : ' ServiceName = \\'cart\\' '}"
+        );
+        expect(ahm.applicability(sql, [service])).toEqual([{ applies: true }]);
+      });
+    });
+
+    it('has one notice sentence for each filter with a note', () => {
+      const filters = [service, level];
+      expect(aliasFilterNotice(filters, [{ applies: true, note: 'tests x.' }, { applies: true }])).toBe(
+        'Filter "ServiceName = cart" tests x.'
+      );
+      expect(aliasFilterNotice(filters, [{ applies: true }, { applies: false, reason: 'r' }])).toBeUndefined();
     });
   });
   describe('table-qualified keys apply only to the named table (#2207)', () => {
