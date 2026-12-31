@@ -15,6 +15,11 @@ export interface ExploreUrlOptions {
    * queryType, load as v4 queries with any version.
    */
   pluginVersion?: string;
+  /**
+   * Open the query as Explore opens a new one for the data source: only its refId and data source,
+   * with no editor type, so the editor builds its defaults. The query fields above are not used.
+   */
+  newQuery?: boolean;
 }
 
 /**
@@ -34,19 +39,22 @@ export function exploreUrl(opts: ExploreUrlOptions = {}): string {
     rawSql = '',
     builderOptions,
     pluginVersion = '',
+    newQuery = false,
   } = opts;
 
   const query: Record<string, unknown> = {
     refId: 'A',
     datasource: { type: PLUGIN_TYPE, uid: datasourceUid },
-    editorType: builderOptions === undefined ? 'sql' : 'builder',
-    pluginVersion,
-    rawSql,
   };
-  if (queryType !== undefined) {
+  if (!newQuery) {
+    query.editorType = builderOptions === undefined ? 'sql' : 'builder';
+    query.pluginVersion = pluginVersion;
+    query.rawSql = rawSql;
+  }
+  if (!newQuery && queryType !== undefined) {
     query.queryType = queryType;
   }
-  if (builderOptions !== undefined) {
+  if (!newQuery && builderOptions !== undefined) {
     query.builderOptions = builderOptions;
     // When builderOptions can run, the editor replaces rawSql and format with its own on load.
     // Otherwise the query runs the supplied rawSql in the Table format.

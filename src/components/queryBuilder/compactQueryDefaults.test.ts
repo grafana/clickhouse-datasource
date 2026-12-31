@@ -10,6 +10,7 @@ import {
   isMetricsEditorQuery,
   isQueryFromOtherSingleTableSource,
   isSameQueryOptions,
+  isSameStoredQueryOptions,
   shouldBuildCompactQueryDefaults,
   withDatasourceUid,
 } from './compactQueryDefaults';
@@ -304,6 +305,26 @@ describe('single-table location', () => {
       expect(
         isSameQueryOptions(withDatasourceUid(compactTracesOptions, 'this-ds'), { ...compactTracesOptions, limit: 5 })
       ).toBe(false);
+    });
+  });
+
+  describe('isSameStoredQueryOptions', () => {
+    const built: QueryBuilderOptions = {
+      ...compactTracesOptions,
+      columns: [{ name: 'Timestamp', type: undefined, hint: ColumnHint.Time }],
+      meta: { otelEnabled: false, otelVersion: undefined },
+    };
+    // What Grafana hands back for the options the editor sent: a JSON copy with the owner recorded.
+    const handedBack: QueryBuilderOptions = JSON.parse(JSON.stringify(withDatasourceUid(built, 'this-ds')));
+
+    it('matches a stored copy that lost the keys holding undefined, which the strict comparison does not', () => {
+      expect(handedBack.meta).not.toHaveProperty('otelVersion');
+      expect(isSameStoredQueryOptions(handedBack, built)).toBe(true);
+      expect(isSameQueryOptions(handedBack, built)).toBe(false);
+    });
+
+    it('does not match a stored copy with an edit', () => {
+      expect(isSameStoredQueryOptions({ ...handedBack, limit: 5 }, built)).toBe(false);
     });
   });
 });

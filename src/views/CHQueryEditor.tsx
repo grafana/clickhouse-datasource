@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CoreApp, QueryEditorProps } from '@grafana/data';
+import { CoreApp, LoadingState, PanelData, QueryEditorProps } from '@grafana/data';
 import { Datasource } from 'data/CHDatasource';
 import { EditorTypeSwitcher } from 'components/queryBuilder/EditorTypeSwitcher';
 import { styles } from 'styles';
 import { Button, ConfirmModal, ErrorBoundaryAlert, InlineFieldRow, Stack } from '@grafana/ui';
 import { CHBuilderQuery, CHQuery, EditorType } from 'types/sql';
 import { CHConfig } from 'types/config';
-import { QueryBuilder } from 'components/queryBuilder/QueryBuilder';
+import { LastRun, QueryBuilder } from 'components/queryBuilder/QueryBuilder';
 import { generateSql } from 'data/sqlGenerator';
 import { SqlEditor } from 'components/SqlEditor';
 import { isBuilderOptionsRunnable, mapQueryBuilderOptionsToGrafanaFormat } from 'data/utils';
@@ -17,11 +17,30 @@ import { migrateCHQuery } from 'data/migration';
 import useHasTraceTimestampTable from 'hooks/useHasTraceTimestampTable';
 import {
   buildCompactQueryDefaults,
-  isSameQueryOptions,
+  isSameStoredQueryOptions,
   shouldConvertCarriedOverQuery,
 } from 'components/queryBuilder/compactQueryDefaults';
 
 export type CHQueryEditorProps = QueryEditorProps<Datasource, CHQuery, CHConfig>;
+
+/**
+ * The last run of the panel or Explore pane, from the data Grafana passes to the editor of a query.
+ * Grafana reports the queries a run ran with its first response, or 200 ms into the run, and leaves
+ * out those the data source dropped, such as an empty query.
+ */
+const getLastRun = (data: PanelData | undefined, refId: string): LastRun => {
+  if (!data || data.state === LoadingState.NotStarted) {
+    return { status: 'waiting' };
+  }
+  if (!data.request?.targets.length) {
+    return { status: 'started' };
+  }
+  const target = data.request.targets.find((t) => t.refId === refId);
+  return {
+    status: 'ran',
+    sql: target && 'rawSql' in target && typeof target.rawSql === 'string' ? target.rawSql : undefined,
+  };
+};
 
 /**
  * Grafana core injects a one-shot top-level `query` field into the pane query when a span
@@ -127,18 +146,22 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
 
     // The recorded owning data source is not an edit: comparing it would let a copy of the query
     // that has not caught up with the recorded owner yet overwrite the editor state, which then
-    // records the owner again, back and forth without end.
-    if (lastPropBuilderOptions.current && isSameQueryOptions(propBuilderOptions, lastPropBuilderOptions.current)) {
+    // records the owner again, back and forth without end. Nor are the keys a stored copy of the
+    // query has lost.
+    if (
+      lastPropBuilderOptions.current &&
+      isSameStoredQueryOptions(propBuilderOptions, lastPropBuilderOptions.current)
+    ) {
       return;
     }
 
     lastPropBuilderOptions.current = propBuilderOptions;
-    const sent = sentBuilderOptions.current.findIndex((o) => isSameQueryOptions(o, propBuilderOptions));
+    const sent = sentBuilderOptions.current.findIndex((o) => isSameStoredQueryOptions(o, propBuilderOptions));
     if (sent >= 0) {
       sentBuilderOptions.current.splice(0, sent + 1);
       return;
     }
-    if (!isSameQueryOptions(propBuilderOptions, builderOptions)) {
+    if (!isSameStoredQueryOptions(propBuilderOptions, builderOptions)) {
       builderOptionsDispatch(setAllOptions(propBuilderOptions));
     }
   }, [builderOptions, builderOptionsDispatch, propBuilderOptions]);
@@ -300,6 +323,7 @@ const CHEditorByType = (props: CHQueryEditorProps) => {
       generatedSql={query.rawSql}
       app={app}
       range={props.range}
+      lastRun={getLastRun(props.data, query.refId)}
       minInterval={query.minInterval}
       onQueryChange={onQueryChange}
       onEditAsSql={onEditAsSql}
