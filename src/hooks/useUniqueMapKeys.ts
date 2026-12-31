@@ -20,6 +20,10 @@ export default (datasource: Datasource, mapColumn: string, database: string, tab
       })
       .catch((ex: any) => {
         console.error('Failed to fetch map keys for column:', mapColumn, database, table, ex);
+        // No keys rather than those of the column before.
+        if (!ignore) {
+          setKeys([]);
+        }
       });
 
     return () => {
