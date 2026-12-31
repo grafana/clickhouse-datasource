@@ -313,6 +313,90 @@ describe('AdHocManager', () => {
     expect(p2).toContain("additional_table_filters={'default.tbl_b'");
   });
 
+  describe('UNION branch filters', () => {
+    const first = 'SELECT k FROM db.t1';
+    const second = 'SELECT k FROM db.t2';
+    const filter = { key: 'k', operator: '=', value: 'keep' };
+
+    function withColumns() {
+      const ahm = new AdHocFilter();
+      ahm.setTableColumns('db.t1', ['k', 'only_in_t1']);
+      ahm.setTableColumns('db.t2', ['k']);
+      return ahm;
+    }
+
+    it.each(['UNION', 'UNION ALL', 'UNION DISTINCT'])('keys every distinct table in %s', (operator) => {
+      const sql = `${first} ${operator} ${second} UNION ALL ${first}`;
+      expect(withColumns().apply(sql, [filter])).toBe(
+        `${sql}\nsettings additional_table_filters={'db.t1' : ' k = \\'keep\\' ', 'db.t2' : ' k = \\'keep\\' '}`
+      );
+    });
+
+    it('uses physical tables through parentheses and ignores UNION in strings and comments', () => {
+      const sql = `(SELECT 'UNION ALL SELECT' AS s FROM db.t1) UNION ALL /* UNION */ (SELECT k FROM (${second}))`;
+      const result = withColumns().apply(sql, [filter]);
+      expect(result).toContain("'db.t1' : ' k = \\'keep\\' '");
+      expect(result).toContain("'db.t2' : ' k = \\'keep\\' '");
+    });
+
+    it('keys the tables in a parenthesized group of UNION branches', () => {
+      const sql = `(${first} UNION ALL ${second}) UNION DISTINCT ${first}`;
+      expect(withColumns().apply(sql, [filter])).toBe(
+        `${sql}\nsettings additional_table_filters={'db.t1' : ' k = \\'keep\\' ', 'db.t2' : ' k = \\'keep\\' '}`
+      );
+    });
+
+    it('omits a filter from every branch when one table lacks its column', () => {
+      const sql = `${first} UNION ALL ${second}`;
+      const ahm = withColumns();
+      const missing = { ...filter, key: 'only_in_t1' };
+      expect(ahm.apply(sql, [missing, filter])).toBe(ahm.apply(sql, [filter]));
+      expect(ahm.applicability(sql, [missing, filter])).toEqual([
+        { applies: false, reason: 'db.t2 has no column only_in_t1.' },
+        { applies: true },
+      ]);
+    });
+
+    it('leaves all branches unfiltered when a schema is unknown', () => {
+      const sql = `${first} UNION ALL ${second}`;
+      const ahm = new AdHocFilter();
+      ahm.setTableColumns('db.t1', ['k']);
+      expect(ahm.apply(sql, [filter])).toBe(sql);
+      expect(ahm.applicability(sql, [filter])[0].applies).toBe(false);
+    });
+
+    it('does not guess when a key cannot be resolved to a column', () => {
+      const sql = `${first} UNION ALL ${second}`;
+      const ambiguous = { ...filter, key: 'k[1]' };
+      const ahm = withColumns();
+      expect(ahm.apply(sql, [ambiguous])).toBe(sql);
+      expect(ahm.applicability(sql, [ambiguous])[0].applies).toBe(false);
+    });
+
+    it.each([
+      `${first} UNION ALL SELECT 'constant'`,
+      `${first} UNION ALL SELECT k FROM numbers(1)`,
+      `${first} INTERSECT ${second}`,
+      `${first} UNION ALL ${second} EXCEPT ${first}`,
+      `${first} UNION ALL ${second}; SELECT 1`,
+      `${first} UNION ALL ${second} SETTINGS max_threads = 1`,
+      `${first} UNION ALL ${second} FORMAT JSON`,
+      `WITH c AS (${first}) SELECT k FROM c UNION ALL ${second}`,
+    ])('leaves an unsupported shape unfiltered: %s', (sql) => {
+      const ahm = withColumns();
+      expect(ahm.apply(sql, [filter])).toBe(sql);
+      expect(ahm.applicability(sql, [filter])[0].applies).toBe(false);
+    });
+
+    it('does not apply a table-qualified key or explicit tag source to only one branch', () => {
+      const sql = `${first} UNION ALL ${second}`;
+      const ahm = withColumns();
+      expect(ahm.apply(sql, [{ ...filter, key: 't1.k' }])).toBe(sql);
+      ahm.setTargetTableFromQuery(first);
+      expect(ahm.apply(sql, [filter])).toBe(sql);
+    });
+  });
+
   it('strips a trailing semicolon but not one inside a string literal', () => {
     const ahm = new AdHocFilter();
     const inLiteral = ahm.apply("SELECT splitByChar(';', col) FROM default.tbl", [
@@ -959,8 +1043,8 @@ describe('AdHocManager', () => {
         ]);
       });
 
-      it('leaves every filter out of a query without a single table', () => {
-        const sql = 'SELECT ServiceName FROM otel.otel_logs UNION ALL SELECT ServiceName FROM otel.otel_traces';
+      it('leaves every filter out of a query without a physical table', () => {
+        const sql = 'SELECT 1';
         expect(withColumns().applicability(sql, [service])).toEqual([
           { applies: false, reason: 'The query does not read a single table, so ad hoc filters are not added to it.' },
         ]);
@@ -982,7 +1066,7 @@ describe('AdHocManager', () => {
       });
 
       it('lists the filters that share a reason together', () => {
-        const sql = 'SELECT ServiceName FROM otel.otel_logs UNION ALL SELECT ServiceName FROM otel.otel_traces';
+        const sql = 'SELECT 1';
         const multi = { key: 'level', operator: '=|', value: '', values: ['info', 'warn'] } as AdHocVariableFilter;
         const filters = [multi, service, eventName];
         expect(leftOutFiltersNotice(filters, withColumns().applicability(sql, filters))).toBe(
