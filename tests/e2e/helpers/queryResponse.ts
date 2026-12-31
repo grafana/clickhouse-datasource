@@ -27,24 +27,18 @@ export interface QueryDataBody {
 /**
  * Start waiting for an OK /api/ds/query response with frames for refId. Call
  * before the action that runs the query, await responsePromise after it, then
- * read the body with getBody(). The body is read inside the predicate because
- * the response buffer is only live there. plugin-e2e 3.12.0 adds
- * GrafanaPage.waitForQueryDataResponseWithBody for this. Delegate to it once
- * the dependency is bumped.
+ * read the body with getBody().
  */
 export async function waitForQueryDataResponseWithBody(explorePage: ExplorePage, refId = 'A') {
   let body: QueryDataBody | null = null;
-  const responsePromise = explorePage.waitForQueryDataResponse(async (r) => {
-    if (!r.ok()) {
-      return false;
-    }
-    const b = (await r.json().catch(() => null)) as QueryDataBody | null;
-    if (!Array.isArray(b?.results?.[refId]?.frames)) {
-      return false;
-    }
-    body = b;
-    return true;
-  });
+  const responsePromise = explorePage
+    .waitForQueryDataResponseWithBody<QueryDataBody>(
+      (response, parsedBody) => response.ok() && Array.isArray(parsedBody?.results?.[refId]?.frames)
+    )
+    .then((result) => {
+      body = result.body;
+      return result.response;
+    });
   return { responsePromise, getBody: (): QueryDataBody | null => body };
 }
 
