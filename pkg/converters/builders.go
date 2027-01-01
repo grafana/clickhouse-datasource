@@ -73,3 +73,9 @@ func converter(name string, re *regexp.Regexp, scan reflect.Type, ft data.FieldT
 		},
 	}
 }
+
+// lowCardinalityNullable builds a regex-matched converter for LowCardinality(Nullable(inner)),
+// where inner is a regex fragment. It scans into interface{}: see addLowCardinalityNullable.
+func lowCardinalityNullable(name, inner string, nft data.FieldType, fn convertFunc) sqlutil.Converter {
+	return regexConverter("LowCardinality(Nullable("+name+"))", `^LowCardinality\(Nullable\(`+inner+`\)\)$`, reflect.TypeFor[any](), nft, fn)
+}

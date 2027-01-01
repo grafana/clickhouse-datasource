@@ -32,18 +32,7 @@ func safConvert[T any](in any) (any, error) {
 // value, returning a typed nil pointer for NULL. As with safConvert, the driver may
 // hand back *T or a bare T.
 func safConvertNullable[T any](in any) (any, error) {
-	v := *(in.(*any))
-	if v == nil {
-		return (*T)(nil), nil
-	}
-	switch val := v.(type) {
-	case *T:
-		return val, nil
-	case T:
-		return &val, nil
-	default:
-		return nil, fmt.Errorf("unexpected type %T for SAF Nullable(%s)", v, reflect.TypeFor[T]())
-	}
+	return nullableNative[T](in)
 }
 
 // safNativeConverter builds a regex-matched converter for SAF columns whose inner type

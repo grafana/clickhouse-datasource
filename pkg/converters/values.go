@@ -299,3 +299,41 @@ func pointConverter(in interface{}) (interface{}, error) {
 	}
 	return jsonConverter(v)
 }
+
+// nullableNative extracts a nullable native value of type T from a value scanned into
+// interface{}, returning a typed nil pointer for NULL. The driver may hand back *T or a
+// bare T.
+func nullableNative[T any](in any) (any, error) {
+	v := *(in.(*any))
+	if v == nil {
+		return (*T)(nil), nil
+	}
+	switch val := v.(type) {
+	case *T:
+		return val, nil
+	case T:
+		return &val, nil
+	default:
+		return nil, fmt.Errorf("unexpected type %T for Nullable(%s)", v, reflect.TypeFor[T]())
+	}
+}
+
+// lowCardinalityNullableIP renders a LowCardinality(Nullable(IPv4 or IPv6)) value scanned
+// into interface{} as a nullable string.
+func lowCardinalityNullableIP(in any) (any, error) {
+	switch v := (*(in.(*any))).(type) {
+	case nil:
+		return (*string)(nil), nil
+	case *net.IP:
+		if v == nil {
+			return (*string)(nil), nil
+		}
+		s := v.String()
+		return &s, nil
+	case net.IP:
+		s := v.String()
+		return &s, nil
+	default:
+		return nil, fmt.Errorf("unexpected type %T for LowCardinality(Nullable(IP))", v)
+	}
+}
