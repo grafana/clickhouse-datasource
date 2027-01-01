@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"math/big"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
 	"github.com/paulmach/orb"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -308,4 +310,76 @@ func TestStringConverters(t *testing.T) {
 		value := "value"
 		assert.Equal(t, &value, runConverter(t, "LowCardinality(Nullable(String))", ref(&value)))
 	})
+}
+
+// converterForScan resolves a column type as sqlutil.FrameFromRows does: the first converter in the
+// assembled list whose name or regex matches. Unlike GetConverter it does not unwrap
+// LowCardinality, so it is the lookup a query goes through.
+func converterForScan(t *testing.T, columnType string) sqlutil.Converter {
+	t.Helper()
+	for _, c := range ClickHouseConverters() {
+		if c.InputTypeName == columnType || (c.InputTypeRegex != nil && c.InputTypeRegex.MatchString(columnType)) {
+			return c
+		}
+	}
+	t.Fatalf("no converter for %s", columnType)
+	return sqlutil.Converter{}
+}
+
+// TestLowCardinalityNullableScanConverters pins the converter a LowCardinality(Nullable(T)) column
+// gets. The driver returns such a value as a *T (or nil), so the converter scans into interface{} and
+// yields a nullable field of T. Only String and FixedString use the *string converter.
+func TestLowCardinalityNullableScanConverters(t *testing.T) {
+	when := time.Date(2024, 3, 5, 10, 11, 12, 0, time.UTC)
+	ip := net.ParseIP("10.0.0.1")
+	ipString := ip.String()
+	cases := []struct {
+		columnType string
+		fieldType  data.FieldType
+		in         any
+		want       any
+	}{
+		{"LowCardinality(Nullable(UInt8))", data.FieldTypeNullableUint8, ref(uint8(7)), ref(uint8(7))},
+		{"LowCardinality(Nullable(UInt16))", data.FieldTypeNullableUint16, ref(uint16(7)), ref(uint16(7))},
+		{"LowCardinality(Nullable(UInt32))", data.FieldTypeNullableUint32, ref(uint32(7)), ref(uint32(7))},
+		{"LowCardinality(Nullable(UInt64))", data.FieldTypeNullableUint64, ref(uint64(7)), ref(uint64(7))},
+		{"LowCardinality(Nullable(Int8))", data.FieldTypeNullableInt8, ref(int8(-7)), ref(int8(-7))},
+		{"LowCardinality(Nullable(Int16))", data.FieldTypeNullableInt16, ref(int16(-7)), ref(int16(-7))},
+		{"LowCardinality(Nullable(Int32))", data.FieldTypeNullableInt32, ref(int32(-7)), ref(int32(-7))},
+		{"LowCardinality(Nullable(Int64))", data.FieldTypeNullableInt64, ref(int64(-7)), ref(int64(-7))},
+		{"LowCardinality(Nullable(Float32))", data.FieldTypeNullableFloat32, ref(float32(1.5)), ref(float32(1.5))},
+		{"LowCardinality(Nullable(Float64))", data.FieldTypeNullableFloat64, ref(1.5), ref(1.5)},
+		{"LowCardinality(Nullable(Date))", data.FieldTypeNullableTime, ref(when), ref(when)},
+		{"LowCardinality(Nullable(DateTime))", data.FieldTypeNullableTime, ref(when), ref(when)},
+		{"LowCardinality(Nullable(DateTime('Asia/Kolkata')))", data.FieldTypeNullableTime, ref(when), ref(when)},
+		{"LowCardinality(Nullable(IPv4))", data.FieldTypeNullableString, ref(ip), &ipString},
+		{"LowCardinality(Nullable(IPv6))", data.FieldTypeNullableString, ip, &ipString},
+	}
+	for _, c := range cases {
+		t.Run(c.columnType, func(t *testing.T) {
+			sut := converterForScan(t, c.columnType)
+			assert.Equal(t, c.fieldType, sut.FrameConverter.FieldType)
+			assert.Equal(t, reflect.TypeFor[any](), sut.InputScanType)
+
+			var scanned any = c.in
+			got, err := sut.FrameConverter.ConverterFunc(&scanned)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got)
+
+			var null any
+			got, err = sut.FrameConverter.ConverterFunc(&null)
+			require.NoError(t, err)
+			assert.Equal(t, reflect.Zero(reflect.TypeOf(c.want)).Interface(), got)
+		})
+	}
+}
+
+func TestLowCardinalityNullableStringScanConverters(t *testing.T) {
+	for _, columnType := range []string{"LowCardinality(Nullable(String))", "LowCardinality(Nullable(FixedString(3)))"} {
+		t.Run(columnType, func(t *testing.T) {
+			sut := converterForScan(t, columnType)
+			assert.Equal(t, data.FieldTypeNullableString, sut.FrameConverter.FieldType)
+			assert.Equal(t, reflect.TypeFor[**string](), sut.InputScanType)
+		})
+	}
 }

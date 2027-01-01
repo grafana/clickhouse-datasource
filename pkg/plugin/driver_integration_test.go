@@ -1039,6 +1039,58 @@ func TestLowCardinalityNullableString(t *testing.T) {
 	}
 }
 
+// LowCardinality(Nullable(T)) of a number, Date, DateTime or IP address is a legal column type,
+// and its values are not scanned like those of Nullable(T).
+func TestLowCardinalityNullableNonString(t *testing.T) {
+	u8, i64, f32, f64 := uint8(7), int64(-8), float32(1.5), 2.5
+	dateTime := time.Date(2024, 3, 5, 10, 11, 12, 0, time.UTC)
+	ip := "127.0.0.1"
+	cases := []struct {
+		columnType string
+		literal    string
+		expected   interface{}
+	}{
+		{"UInt8", "7", &u8},
+		{"Int64", "-8", &i64},
+		{"Float32", "1.5", &f32},
+		{"Float64", "2.5", &f64},
+		{"DateTime('UTC')", "'2024-03-05 10:11:12'", &dateTime},
+		{"IPv4", "'127.0.0.1'", &ip},
+	}
+	for name, protocol := range Protocols {
+		for _, c := range cases {
+			t.Run(fmt.Sprintf("%s using %s", c.columnType, name), func(t *testing.T) {
+				settings := clickhouse_sql.Settings{"allow_suspicious_low_cardinality_types": 1}
+				conn, close := setupTest(t, fmt.Sprintf("col1 LowCardinality(Nullable(%s))", c.columnType), protocol, settings)
+				defer close(t)
+				_, err := conn.Exec(fmt.Sprintf("INSERT INTO simple_table VALUES (%s), (NULL)", c.literal))
+				require.NoError(t, err)
+				rows, err := conn.Query("SELECT * FROM simple_table")
+				require.NoError(t, err)
+				frame, err := sqlutil.FrameFromRows(rows, 2, converters.ClickhouseConverters...)
+				require.NoError(t, err)
+				require.Equal(t, 1, len(frame.Fields))
+				require.Equal(t, 2, frame.Fields[0].Len())
+				assert.True(t, frame.Fields[0].Type().Nullable())
+				assert.Equal(t, c.expected, frame.Fields[0].At(0))
+				assert.Nil(t, frame.Fields[0].At(1))
+			})
+		}
+	}
+}
+
+func TestLowCardinalityIPv4(t *testing.T) {
+	for name, protocol := range Protocols {
+		t.Run(fmt.Sprintf("using %s", name), func(t *testing.T) {
+			conn, close := setupTest(t, "col1 LowCardinality(IPv4)", protocol, clickhouse_sql.Settings{"allow_suspicious_low_cardinality_types": 1})
+			defer close(t)
+			_, err := conn.Exec("INSERT INTO simple_table VALUES ('127.0.0.1')")
+			require.NoError(t, err)
+			checkRows(t, conn, 1, "127.0.0.1")
+		})
+	}
+}
+
 func TestConvertDate32(t *testing.T) {
 	conn := setupConnection(t, clickhouse_sql.Native, nil)
 	canTest, err := CheckMinServerVersion(conn, 22, 3, 0)

@@ -37,6 +37,14 @@ func addNumeric[T any](base, saf *[]sqlutil.Converter, name string, ft, nft data
 	)
 }
 
+// addLowCardinalityNullable registers the LowCardinality(Nullable(T)) converter for one
+// numeric primitive T. The driver hands a LowCardinality(Nullable(...)) value back as a
+// *T (or nil), which database/sql cannot scan into the **T that Nullable(T) uses, so
+// the converter scans into interface{} and unwraps the pointer itself.
+func addLowCardinalityNullable[T any](base *[]sqlutil.Converter, name string, nft data.FieldType) {
+	*base = append(*base, lowCardinalityNullable(name, name, nft, nullableNative[T]))
+}
+
 func buildRegistry() (base, saf []sqlutil.Converter) {
 	// Numeric and bool primitives — single source of truth, one line per type.
 	addNumeric[uint8](&base, &saf, "UInt8", data.FieldTypeUint8, data.FieldTypeNullableUint8)
@@ -50,6 +58,18 @@ func buildRegistry() (base, saf []sqlutil.Converter) {
 	addNumeric[float32](&base, &saf, "Float32", data.FieldTypeFloat32, data.FieldTypeNullableFloat32)
 	addNumeric[float64](&base, &saf, "Float64", data.FieldTypeFloat64, data.FieldTypeNullableFloat64)
 	addNumeric[bool](&base, &saf, "Bool", data.FieldTypeBool, data.FieldTypeNullableBool)
+
+	// LowCardinality(Nullable(T)) for the numeric types ClickHouse allows inside LowCardinality.
+	addLowCardinalityNullable[uint8](&base, "UInt8", data.FieldTypeNullableUint8)
+	addLowCardinalityNullable[uint16](&base, "UInt16", data.FieldTypeNullableUint16)
+	addLowCardinalityNullable[uint32](&base, "UInt32", data.FieldTypeNullableUint32)
+	addLowCardinalityNullable[uint64](&base, "UInt64", data.FieldTypeNullableUint64)
+	addLowCardinalityNullable[int8](&base, "Int8", data.FieldTypeNullableInt8)
+	addLowCardinalityNullable[int16](&base, "Int16", data.FieldTypeNullableInt16)
+	addLowCardinalityNullable[int32](&base, "Int32", data.FieldTypeNullableInt32)
+	addLowCardinalityNullable[int64](&base, "Int64", data.FieldTypeNullableInt64)
+	addLowCardinalityNullable[float32](&base, "Float32", data.FieldTypeNullableFloat32)
+	addLowCardinalityNullable[float64](&base, "Float64", data.FieldTypeNullableFloat64)
 
 	// Other exact-name converters. Order among exact-name entries is irrelevant (names
 	// are unique), so they are grouped here for readability.
@@ -88,11 +108,15 @@ func buildRegistry() (base, saf []sqlutil.Converter) {
 		jsonType("Map()", `^Map\(.*\)`),
 		regexConverter("FixedString()", `^Nullable\(FixedString\(.*\)\)`, reflect.TypeFor[**string](), data.FieldTypeNullableString, defaultConvert),
 		regexConverter("IP", `^IPv[46]`, reflect.TypeFor[*net.IP](), data.FieldTypeString, ipConverter),
+		regexConverter("LowCardinality(IP)", `^LowCardinality\(IPv[46]\)$`, reflect.TypeFor[*net.IP](), data.FieldTypeString, ipConverter),
 		regexConverter("Nullable(IP)", `^Nullable\(IP`, reflect.TypeFor[**net.IP](), data.FieldTypeNullableString, ipNullConverter),
 		regexConverter("SimpleAggregateFunction(String)", `^SimpleAggregateFunction\([^,]+,\s*String\)$`, reflect.TypeFor[*string](), data.FieldTypeString, defaultConvert),
 		regexConverter("SimpleAggregateFunction(Nullable(String))", `^SimpleAggregateFunction\([^,]+,\s*Nullable\(String\)\)$`, reflect.TypeFor[**string](), data.FieldTypeNullableString, defaultConvert),
 		regexConverter("Point", `^Point`, reflect.TypeFor[any](), data.FieldTypeJSON, pointConverter),
-		regexConverter("LowCardinality(Nullable(String))", `^LowCardinality\(Nullable([^)]*)\)`, reflect.TypeFor[**string](), data.FieldTypeNullableString, defaultConvert),
+		lowCardinalityNullable("Date", `Date(Time(\('[^']*'\))?)?`, data.FieldTypeNullableTime, nullableNative[time.Time]),
+		lowCardinalityNullable("IPv4", `IPv4`, data.FieldTypeNullableString, lowCardinalityNullableIP),
+		lowCardinalityNullable("IPv6", `IPv6`, data.FieldTypeNullableString, lowCardinalityNullableIP),
+		regexConverter("LowCardinality(Nullable(String))", `^LowCardinality\(Nullable\((String|FixedString\(\d+\))\)\)$`, reflect.TypeFor[**string](), data.FieldTypeNullableString, defaultConvert),
 	)
 
 	return base, saf
