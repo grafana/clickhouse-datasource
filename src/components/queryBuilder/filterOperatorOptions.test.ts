@@ -10,6 +10,12 @@ describe('getFilterOperatorsByType', () => {
     expect(operators('UInt16')).not.toContain(FilterOperator.Like);
   });
 
+  // An Enum column's type lists its values, which can have "int" in them.
+  it("offers the string operators for an Enum column whose values have 'int' in them", () => {
+    const type = "Enum8('internal' = 1, 'external' = 2)";
+    expect(operators(type)).toEqual(expect.arrayContaining([FilterOperator.Equals, FilterOperator.Like]));
+  });
+
   // A JSON column's type lists its typed paths, which can name a number type (`status UInt16`) or have
   // "int" in a path name (`http.endpoint`).
   it.each(['JSON(`status` UInt16)', 'JSON(max_dynamic_paths=256, `http.endpoint` String)'])(

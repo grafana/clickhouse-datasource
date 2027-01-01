@@ -31,7 +31,7 @@ import {
   QueryType,
 } from 'types/queryBuilder';
 import { sqlToStatement } from 'data/ast';
-import { getColumnByHint, logColumnHintsToAlias } from 'data/sqlGenerator';
+import { getColumnByHint, isEnumType, logColumnHintsToAlias } from 'data/sqlGenerator';
 import { Datasource } from 'data/CHDatasource';
 import { tryApplyColumnHints } from 'data/utils';
 
@@ -42,10 +42,13 @@ export const isBooleanType = (type: string): boolean => {
 /**
  * Whether a column holds numbers. A JSON column does not: its filters compare a path as a string, and
  * its type lists its typed paths, so a path such as `count Int64` or `http.endpoint` would otherwise
- * read as a number type.
+ * read as a number type. An Enum column does not either: its type lists its values, and a value such
+ * as `internal` has "int" in it.
  */
 export const isNumberType = (type: string): boolean => {
-  return !isJsonType(type) && ['int', 'float', 'decimal'].some((t) => type?.toLowerCase().includes(t));
+  return (
+    !isJsonType(type) && !isEnumType(type) && ['int', 'float', 'decimal'].some((t) => type?.toLowerCase().includes(t))
+  );
 };
 
 export const isDateType = (type: string): boolean => {

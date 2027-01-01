@@ -1090,7 +1090,14 @@ const stripTypeModifiers = (type: string): string => {
 };
 const isBooleanType = (type: string): boolean => type?.toLowerCase().startsWith('boolean');
 const numberTypes = ['int', 'float', 'decimal'];
-const isNumberType = (type: string): boolean => numberTypes.some((t) => type?.toLowerCase().includes(t));
+/**
+ * Whether a column is an Enum8 or Enum16, possibly wrapped in Nullable or LowCardinality. Its type lists its
+ * values, and a value such as `internal` or `print` has "int" in it without the column holding numbers.
+ */
+export const isEnumType = (type: string): boolean =>
+  /^(?:(?:nullable|lowcardinality)\()*enum/i.test(type?.trim() ?? '');
+const isNumberType = (type: string): boolean =>
+  !isEnumType(type) && numberTypes.some((t) => type?.toLowerCase().includes(t));
 const isDateType = (type: string): boolean =>
   type?.toLowerCase().startsWith('date') || type?.toLowerCase().startsWith('nullable(date');
 // const isDateTimeType = (type: string): boolean => type?.toLowerCase().startsWith('datetime') || type?.toLowerCase().startsWith('nullable(datetime');
