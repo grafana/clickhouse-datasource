@@ -148,6 +148,43 @@ The second argument to `$__conditionalAll` must be a plain variable reference (`
 
 See the [ClickHouse query editor](/docs/plugins/grafana-clickhouse-datasource/<CLICKHOUSE_PLUGIN_VERSION>/query-editor/) Macros section for the full list of macros.
 
+## Filter options as you type with `$__searchFilter`
+
+For a variable with a large number of options, or one whose options come from an external API, you can let ClickHouse do the filtering instead of fetching every option and filtering in the browser. Use `$__searchFilter` in the variable query. It's replaced with the text the user has typed into the variable drop-down, and with an empty string when nothing has been typed.
+
+```sql
+SELECT name
+FROM hosts
+WHERE name LIKE '$__searchFilter%'
+ORDER BY name
+LIMIT 100
+```
+
+Typing `web` runs the query with `name LIKE 'web%'`. When nothing is typed it runs `name LIKE '%'`, which matches every host. `${__searchFilter}` and `[[__searchFilter]]` work the same way.
+
+The typed text is escaped for use inside a single-quoted string, the same as any other template variable, so write the macro inside single quotes. `%` and `_` that the user types are not escaped, so they still act as `LIKE` wildcards.
+
+### Differences from the MySQL and PostgreSQL macro
+
+In the MySQL and PostgreSQL data sources, `$__searchFilter` expands to the typed text followed by `%`, and to `%` when nothing is typed, so the query is written as `WHERE name LIKE '$__searchFilter'`. In this data source it expands to the bare typed text, so add the `%` yourself: `WHERE name LIKE '$__searchFilter%'`. Use `'%$__searchFilter%'` to match anywhere in the name.
+
+Because there is no added wildcard, the text can be used as it is, for example in a URL:
+
+```sql
+SELECT tenant.name AS __text, tenant.name AS __value
+FROM url(
+    concat(
+        'https://api.example.com/tenants/?name__isw=',
+        encodeURLComponent('$__searchFilter'),
+        '&limit=100'
+    ),
+    JSONAsObject
+)
+ARRAY JOIN json.results[] AS tenant
+```
+
+The macro only has a typed value in a variable query. In other queries it isn't replaced, so ClickHouse gets the literal text `$__searchFilter`.
+
 ## Query examples
 
 | Use case                                     | Query                                                                                                                                             |
