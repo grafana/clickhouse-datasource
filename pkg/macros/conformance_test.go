@@ -11,7 +11,7 @@ import (
 var update = flag.Bool("update", false, "rewrite golden files")
 
 func TestMacroConformance(t *testing.T) {
-	conformance.Run(t, conformance.Suite[struct{}]{
+	conformance.Run(t, conformance.Suite[RelativeRange]{
 		Macros:  ClickHouseMacros,
 		Options: []macropro.Option{macropro.WithComments(clickHouseComments)},
 		Cases: []conformance.Case{

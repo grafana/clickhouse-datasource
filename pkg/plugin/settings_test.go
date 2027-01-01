@@ -101,6 +101,8 @@ func TestLoadSettings(t *testing.T) {
 					RowLimit:              1000000,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -130,6 +132,8 @@ func TestLoadSettings(t *testing.T) {
 					RowLimit:              1000000,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -154,6 +158,8 @@ func TestLoadSettings(t *testing.T) {
 					EnableRowLimit:        true,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -221,6 +227,8 @@ func TestLoadSettings(t *testing.T) {
 					EnableRowLimit:        false,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -244,6 +252,8 @@ func TestLoadSettings(t *testing.T) {
 					EnableRowLimit:        false,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -267,6 +277,8 @@ func TestLoadSettings(t *testing.T) {
 					EnableRowLimit:        false,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -289,6 +301,8 @@ func TestLoadSettings(t *testing.T) {
 					QueryTimeout:          60,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -311,6 +325,8 @@ func TestLoadSettings(t *testing.T) {
 					QueryTimeout:          60,
 					EnableSchemaCache:     true,
 					SchemaCacheTTLSeconds: 60,
+
+					UseServerTimeForRelativeRanges: true,
 				},
 				wantErr: nil,
 				testCtx: ctx,
@@ -449,6 +465,30 @@ func TestLoadSettingsOAuthPassThruAllowFallback(t *testing.T) {
 	})
 }
 
+func TestLoadSettingsUseServerTimeForRelativeRanges(t *testing.T) {
+	tests := []struct {
+		name     string
+		jsonData string
+		want     bool
+	}{
+		{name: "defaults to on", jsonData: `{"host": "test", "port": 443}`, want: true},
+		{name: "null", jsonData: `{"host": "test", "port": 443, "useServerTimeForRelativeRanges": null}`, want: true},
+		{name: "on", jsonData: `{"host": "test", "port": 443, "useServerTimeForRelativeRanges": true}`, want: true},
+		{name: "off", jsonData: `{"host": "test", "port": 443, "useServerTimeForRelativeRanges": false}`},
+		{name: "off as a string", jsonData: `{"host": "test", "port": 443, "useServerTimeForRelativeRanges": "false"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			settings, err := LoadSettings(context.Background(), backend.DataSourceInstanceSettings{
+				JSONData:                []byte(tt.jsonData),
+				DecryptedSecureJSONData: map[string]string{},
+			})
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, settings.UseServerTimeForRelativeRanges)
+		})
+	}
+}
+
 func TestLoadSettingsTimeouts(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {
@@ -559,6 +599,7 @@ func TestLoadSettingsSetsEveryField(t *testing.T) {
 			"forwardGrafanaHeaders": true, "oauthPassThru": true, "oauthPassThruAllowFallback": true,
 			"customSettings": [{ "setting": "max_execution_time", "value": "10" }],
 			"enableSecureSocksProxy": true, "enableRowLimit": true, "rowCapacityHint": 50000,
+			"useServerTimeForRelativeRanges": false,
 			"enableSchemaCache": false, "schemaCacheTTLSeconds": 120,
 			"configMode": "single-table", "signalType": "logs",
 			"logs": {

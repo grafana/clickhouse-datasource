@@ -429,6 +429,11 @@
                 }
               }
             },
+            "useServerTimeForRelativeRanges": {
+              "description": "Render the time macros of a relative time range, such as Last 6 hours, with now() instead of the timestamps Grafana resolved it to. A query then reads the same at every refresh, so ClickHouse can reuse what it learned from the previous run, such as the statistics of automatic parallel replicas. The range then follows the clock of the ClickHouse server. Defaults to enabled.",
+              "type": "boolean",
+              "default": true
+            },
             "username": {
               "description": "We recommend configuring a read-only user.",
               "type": "string"

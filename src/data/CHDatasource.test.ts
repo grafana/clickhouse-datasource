@@ -2648,6 +2648,57 @@ describe('ClickHouseDatasource', () => {
       });
     });
 
+    describe('raw time range', () => {
+      const sentMeta = (jsonData: object, range: object | undefined) => {
+        const instance = cloneDeep(mockDatasource);
+        instance.settings.jsonData = { ...instance.settings.jsonData, ...jsonData };
+        const spy = jest
+          .spyOn(DataSourceWithBackend.prototype, 'query')
+          .mockImplementation((_request) => of({ data: [toDataFrame([])] }));
+        instance.query({
+          targets: [{ refId: '1', meta: { rangeRaw: { from: 'now-30d', to: 'now' } } }] as CHQuery[],
+          timezone: 'UTC',
+          range,
+        } as any);
+        return (spy.mock.lastCall![0].targets[0] as CHQuery).meta;
+      };
+      const relativeRange = { from: dateTime(1000), to: dateTime(2000), raw: { from: 'now-6h', to: 'now' } };
+      // The option is on unless the data source turns it off.
+      const on = {};
+
+      it.each([
+        ['by default', on],
+        ['when the option is on', { useServerTimeForRelativeRanges: true }],
+      ])('attaches the range as the time picker has it %s', (_name, jsonData) => {
+        expect(sentMeta(jsonData, relativeRange)).toStrictEqual({
+          timezone: 'UTC',
+          rangeRaw: { from: 'now-6h', to: 'now' },
+        });
+      });
+
+      it.each([
+        ['a DateTime', dateTime(1000)],
+        ['an ISO string', '2026-12-26T14:29:41.000Z'],
+      ])('leaves out a start that is a fixed time, given as %s', (_name, from) => {
+        const range = { ...relativeRange, raw: { from, to: 'now' } };
+        expect(sentMeta(on, range)).toStrictEqual({ timezone: 'UTC', rangeRaw: { from: undefined, to: 'now' } });
+      });
+
+      // The saved range is dropped in each case: it is never the range of this request.
+      it.each([
+        ['the option is off', { useServerTimeForRelativeRanges: false }, relativeRange],
+        ['the range ends at a fixed time', on, { ...relativeRange, raw: { from: 'now-6h', to: dateTime(2000) } }],
+        [
+          'the range ends at a fixed time given as an ISO string',
+          on,
+          { ...relativeRange, raw: { from: 'now-6h', to: '2026-12-26T15:29:41.000Z' } },
+        ],
+        ['the request has no range', on, undefined],
+      ])('attaches no range when %s', (_name, jsonData, range) => {
+        expect(sentMeta(jsonData, range)).toStrictEqual({ timezone: 'UTC', rangeRaw: undefined });
+      });
+    });
+
     // Regression guards for #1931: a crash during frontend response
     // processing must produce a visible error response, not an unshaped
     // throw that leaves the panel spinning forever.

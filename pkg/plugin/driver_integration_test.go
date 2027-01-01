@@ -1578,6 +1578,184 @@ func TestQueryDataMacroExpansion(t *testing.T) {
 	})
 }
 
+// TestQueryDataRelativeTimeRange runs the time macros of a relative time range
+// against a live ClickHouse through NewDatasource → QueryData, with the range
+// as the frontend attaches it to a query. With "Use server time for relative
+// time ranges" on they are rendered with now(), and have to be of the types
+// and select the rows that the timestamps do.
+func TestQueryDataRelativeTimeRange(t *testing.T) {
+	port := getEnv("CLICKHOUSE_PORT", "9000")
+	host := getEnv("CLICKHOUSE_HOST", "localhost")
+	username := getEnv("CLICKHOUSE_USERNAME", "default")
+	password := getEnv("CLICKHOUSE_PASSWORD", "")
+	ssl := getEnv("CLICKHOUSE_SSL", "false")
+
+	ctx := backend.WithGrafanaConfig(context.Background(), backend.NewGrafanaCfg(map[string]string{
+		"GF_SQL_ROW_LIMIT":                         "1000000",
+		"GF_SQL_MAX_OPEN_CONNS_DEFAULT":            "10",
+		"GF_SQL_MAX_IDLE_CONNS_DEFAULT":            "10",
+		"GF_SQL_MAX_CONN_LIFETIME_SECONDS_DEFAULT": "60",
+	}))
+
+	// The rows are 10 seconds, an hour and more than eight hours old: "Last 6
+	// hours" selects the first two.
+	const rows = "SELECT %s - toIntervalSecond(arrayJoin([10, 3600, 30000])) AS ts"
+	_, secondsEastOfUTC := time.Now().Zone()
+	queries := []struct {
+		name   string
+		rawSQL string
+		want   []any
+	}{
+		{name: "types",
+			rawSQL: "SELECT toTypeName($__fromTime) AS a, toTypeName($__toTime) AS b, toTypeName($__fromTime_ms) AS c, toTypeName($__toTime_ms) AS d",
+			want:   []any{"DateTime", "DateTime", "DateTime64(3)", "DateTime64(3)"}},
+		{name: "length of the range",
+			rawSQL: "SELECT toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) AS s, toUnixTimestamp64Milli($__toTime_ms) - toUnixTimestamp64Milli($__fromTime_ms) AS ms",
+			want:   []any{int64(21600), int64(21600000)}},
+		{name: "rows in seconds",
+			rawSQL: "SELECT count() AS c FROM (" + fmt.Sprintf(rows, "now()") + ") WHERE $__timeFilter(ts)",
+			want:   []any{uint64(2)}},
+		{name: "rows in milliseconds",
+			rawSQL: "SELECT count() AS c FROM (" + fmt.Sprintf(rows, "now64(3)") + ") WHERE $__timeFilter_ms(ts)",
+			want:   []any{uint64(2)}},
+		{name: "rows of the query builder",
+			rawSQL: "SELECT count() AS c FROM (" + fmt.Sprintf(rows, "now64(3)") + ") WHERE ( ts >= $__fromTime_ms AND ts < $__toTime_ms + INTERVAL 1 MILLISECOND )",
+			want:   []any{uint64(2)}},
+		// The date of a row is the one in the time zone of this process, as the dates of the macro are.
+		{name: "rows by date and time",
+			rawSQL: fmt.Sprintf("SELECT count() AS c FROM (SELECT ts, toDate(addSeconds(ts, %d), 'UTC') AS d FROM (", secondsEastOfUTC) +
+				fmt.Sprintf(rows, "now()") + ")) WHERE $__dateTimeFilter(d, ts)",
+			want: []any{uint64(2)}},
+	}
+
+	for _, relative := range []bool{false, true} {
+		t.Run(fmt.Sprintf("useServerTimeForRelativeRanges=%v", relative), func(t *testing.T) {
+			settings := backend.DataSourceInstanceSettings{
+				JSONData: []byte(fmt.Sprintf(`{"server":"%s","port":%s,"username":"%s","secure":%s,"useServerTimeForRelativeRanges":%v}`,
+					host, port, username, ssl, relative)),
+				DecryptedSecureJSONData: map[string]string{"password": password},
+			}
+			dsInstance, err := NewDatasource(ctx, settings)
+			require.NoError(t, err)
+			ds, ok := dsInstance.(backend.QueryDataHandler)
+			require.True(t, ok)
+
+			for _, query := range queries {
+				t.Run(query.name, func(t *testing.T) {
+					queryJSON, err := json.Marshal(map[string]any{
+						"rawSql": query.rawSQL,
+						"meta":   map[string]any{"rangeRaw": map[string]string{"from": "now-6h", "to": "now"}},
+					})
+					require.NoError(t, err)
+					// "Last 6 hours", as Grafana resolves it when it sends the query.
+					to := time.Now()
+					resp, err := ds.QueryData(ctx, &backend.QueryDataRequest{
+						PluginContext: backend.PluginContext{DataSourceInstanceSettings: &settings},
+						Queries: []backend.DataQuery{{
+							RefID:     "A",
+							TimeRange: backend.TimeRange{From: to.Add(-6 * time.Hour), To: to},
+							JSON:      queryJSON,
+						}},
+					})
+					require.NoError(t, err)
+					require.NoError(t, resp.Responses["A"].Error)
+
+					frames := resp.Responses["A"].Frames
+					require.Len(t, frames, 1)
+					require.Len(t, frames[0].Fields, len(query.want))
+					for i, want := range query.want {
+						got, _ := frames[0].Fields[i].ConcreteAt(0)
+						assert.EqualValues(t, want, got, frames[0].Fields[i].Name)
+					}
+					// The query inspector shows the SQL that ran: only the relative form calls now() for the range.
+					executed := frames[0].Meta.ExecutedQueryString
+					assert.Equal(t, relative, strings.Contains(executed, "now(), 21600)") || strings.Contains(executed, "now64(3), 21600000)"), executed)
+					assert.Equal(t, !relative, strings.Contains(executed, "toDateTime(") || strings.Contains(executed, "fromUnixTimestamp64Milli("), executed)
+				})
+			}
+		})
+	}
+}
+
+// TestQueryDataWithQueryCache runs queries the query cache does not cache
+// through NewDatasource → QueryData on a data source that asks for the cache.
+// ClickHouse fails such a query unless a setting tells the cache to leave it
+// alone, and the data source has to learn to send that setting from the
+// error, see queryCacheState.
+func TestQueryDataWithQueryCache(t *testing.T) {
+	host := getEnv("CLICKHOUSE_HOST", "localhost")
+	username := getEnv("CLICKHOUSE_USERNAME", "default")
+	password := getEnv("CLICKHOUSE_PASSWORD", "")
+	ssl := getEnv("CLICKHOUSE_SSL", "false")
+
+	ctx := backend.WithGrafanaConfig(context.Background(), backend.NewGrafanaCfg(map[string]string{
+		"GF_SQL_ROW_LIMIT":                         "1000000",
+		"GF_SQL_MAX_OPEN_CONNS_DEFAULT":            "10",
+		"GF_SQL_MAX_IDLE_CONNS_DEFAULT":            "10",
+		"GF_SQL_MAX_CONN_LIFETIME_SECONDS_DEFAULT": "60",
+	}))
+	// Over HTTP the driver starts a connection with a query, which the query cache fails as well.
+	protocols := []struct{ name, port string }{
+		{"native", getEnv("CLICKHOUSE_PORT", "9000")},
+		{"http", getEnv("CLICKHOUSE_HTTP_PORT", "8123")},
+	}
+	for _, protocol := range protocols {
+		t.Run(protocol.name, func(t *testing.T) {
+			settings := backend.DataSourceInstanceSettings{
+				JSONData: []byte(fmt.Sprintf(`{"server":"%s","port":%s,"protocol":"%s","username":"%s","secure":%s,"customSettings":[{"setting":"use_query_cache","value":"1"}]}`,
+					host, protocol.port, protocol.name, username, ssl)),
+				DecryptedSecureJSONData: map[string]string{"password": password},
+			}
+			testQueryDataWithQueryCache(ctx, t, settings)
+		})
+	}
+}
+
+func testQueryDataWithQueryCache(ctx context.Context, t *testing.T, settings backend.DataSourceInstanceSettings) {
+	dsInstance, err := NewDatasource(ctx, settings)
+	require.NoError(t, err)
+	ds, ok := dsInstance.(backend.QueryDataHandler)
+	require.True(t, ok)
+
+	// The first request teaches the data source, the second one runs with what it has learned.
+	for _, request := range []string{"first", "second"} {
+		t.Run(request+" request", func(t *testing.T) {
+			to := time.Now()
+			query := func(refID, rawSQL string) backend.DataQuery {
+				queryJSON, err := json.Marshal(map[string]any{
+					"rawSql": rawSQL,
+					"meta":   map[string]any{"rangeRaw": map[string]string{"from": "now-6h", "to": "now"}},
+				})
+				require.NoError(t, err)
+				return backend.DataQuery{RefID: refID, TimeRange: backend.TimeRange{From: to.Add(-6 * time.Hour), To: to}, JSON: queryJSON}
+			}
+			resp, err := ds.QueryData(ctx, &backend.QueryDataRequest{
+				PluginContext: backend.PluginContext{DataSourceInstanceSettings: &settings},
+				Queries: []backend.DataQuery{
+					// A relative time range is rendered with now(), which the cache does not cache.
+					query("range", "SELECT toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) AS s"),
+					// Nor does it cache a query on a system table.
+					query("system", "SELECT count() AS c FROM system.one"),
+				},
+			})
+			require.NoError(t, err)
+
+			require.NoError(t, resp.Responses["range"].Error)
+			frames := resp.Responses["range"].Frames
+			require.Len(t, frames, 1)
+			seconds, _ := frames[0].Fields[0].ConcreteAt(0)
+			assert.EqualValues(t, 21600, seconds)
+			assert.Contains(t, frames[0].Meta.ExecutedQueryString, "subtractSeconds(now(), 21600)")
+
+			require.NoError(t, resp.Responses["system"].Error)
+			frames = resp.Responses["system"].Frames
+			require.Len(t, frames, 1)
+			count, _ := frames[0].Fields[0].ConcreteAt(0)
+			assert.EqualValues(t, 1, count)
+		})
+	}
+}
+
 // TestQueryDataRowLimit exercises the full NewDatasource -> QueryData path and
 // asserts that Grafana's dataproxy.row_limit bounds the rows buffered into the
 // response frame. Regression test for unbounded result sets: before the cap,

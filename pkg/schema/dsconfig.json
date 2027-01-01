@@ -434,6 +434,18 @@
       }
     },
     {
+      "id": "jsonData_useServerTimeForRelativeRanges",
+      "key": "useServerTimeForRelativeRanges",
+      "label": "Use server time for relative time ranges",
+      "description": "Render the time macros of a relative time range, such as Last 6 hours, with now() instead of the timestamps Grafana resolved it to. A query then reads the same at every refresh, so ClickHouse can reuse what it learned from the previous run, such as the statistics of automatic parallel replicas. The range then follows the clock of the ClickHouse server. Defaults to enabled.",
+      "valueType": "boolean",
+      "target": "jsonData",
+      "defaultValue": true,
+      "ui": {
+        "component": "switch"
+      }
+    },
+    {
       "id": "jsonData_logs_defaultDatabase",
       "key": "defaultDatabase",
       "section": "logs",
@@ -1327,7 +1339,8 @@
         "jsonData_maxOpenConns",
         "jsonData_rowCapacityHint",
         "jsonData_validateSql",
-        "jsonData_enableMapKeysDiscovery"
+        "jsonData_enableMapKeysDiscovery",
+        "jsonData_useServerTimeForRelativeRanges"
       ]
     },
     {

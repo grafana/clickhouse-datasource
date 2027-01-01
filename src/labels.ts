@@ -192,6 +192,15 @@ export default {
             'On large tables with high-cardinality maps or JSON these probes can read many rows. ' +
             'Disable to suppress the probes. You can still type Map keys and JSON paths manually. Defaults to enabled.',
         },
+        useServerTimeForRelativeRanges: {
+          label: 'Use server time for relative time ranges',
+          testid: 'data-testid use-server-time-for-relative-ranges-switch',
+          tooltip:
+            'Render the time macros of a relative time range, such as Last 6 hours, with now() instead of ' +
+            'the timestamps Grafana resolved it to. A query then reads the same at every refresh, so ClickHouse ' +
+            'can reuse what it learned from the previous run, such as the statistics of automatic parallel replicas. ' +
+            'The range then follows the clock of the ClickHouse server. Defaults to enabled.',
+        },
       },
       MetricsConfig: {
         title: 'Metrics Tables',

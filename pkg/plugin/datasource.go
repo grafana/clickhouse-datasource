@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -13,11 +14,69 @@ import (
 const connectionIdleTTL = 5 * time.Minute
 
 func NewDatasource(ctx context.Context, settings backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	return newSQLDatasource(ctx, settings).NewDatasource(ctx, settings)
+	sqlDatasource, queryCache := newSQLDatasourceAndQueryCache(ctx, settings)
+	instance, err := sqlDatasource.NewDatasource(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	connected, ok := instance.(*sqlds.SQLDatasource)
+	if !ok {
+		return instance, nil
+	}
+	return &Datasource{SQLDatasource: connected, queryData: connected.QueryData, queryCache: queryCache}, nil
+}
+
+// Datasource is the sqlds data source, which also sends a query again when
+// the data source has adapted to the error the query cache failed it with,
+// see queryCacheState.
+type Datasource struct {
+	*sqlds.SQLDatasource
+	// queryData runs the queries: SQLDatasource.QueryData.
+	queryData  func(context.Context, *backend.QueryDataRequest) (*backend.QueryDataResponse, error)
+	queryCache *queryCacheState
+}
+
+// maxQueryCacheRetries is how often a query is sent again at most. Adapting
+// takes two steps at most: sending a setting, and, if the server does not
+// accept it, rendering timestamps. A third covers a change that another
+// request made in between.
+const maxQueryCacheRetries = 3
+
+func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	generation := d.queryCache.current()
+	resp, err := d.queryData(ctx, req)
+	for retry := 0; retry < maxQueryCacheRetries && err == nil && resp != nil && req != nil; retry++ {
+		var again []backend.DataQuery
+		for _, query := range req.Queries {
+			if response, ok := resp.Responses[query.RefID]; ok && d.queryCache.adapt(response.Error, generation) {
+				again = append(again, query)
+			}
+		}
+		if len(again) == 0 {
+			break
+		}
+		generation = d.queryCache.current()
+		request := *req
+		request.Queries = again
+		retried, retryErr := d.queryData(ctx, &request)
+		if retryErr != nil || retried == nil {
+			break
+		}
+		for refID, response := range retried.Responses {
+			resp.Responses[refID] = response
+		}
+	}
+	return resp, err
 }
 
 func newSQLDatasource(ctx context.Context, settings backend.DataSourceInstanceSettings) *sqlds.SQLDatasource {
-	clickhousePlugin := Clickhouse{}
+	ds, _ := newSQLDatasourceAndQueryCache(ctx, settings)
+	return ds
+}
+
+func newSQLDatasourceAndQueryCache(ctx context.Context, settings backend.DataSourceInstanceSettings) (*sqlds.SQLDatasource, *queryCacheState) {
+	queryCache := &queryCacheState{}
+	clickhousePlugin := Clickhouse{queryCache: queryCache}
 	ds := sqlds.NewDatasource(&clickhousePlugin)
 	// Replace sqlds's default sqlutil.Interpolate pipeline with the
 	// macropro-backed interpolator; see interpolateMacros in driver.go.
@@ -36,10 +95,21 @@ func newSQLDatasource(ctx context.Context, settings backend.DataSourceInstanceSe
 			return sqlds.NewIdleEvictingCache(connectionIdleTTL)
 		}
 	}
+	// Invalid settings are left to Connect, which reports them.
+	chSettings, err := LoadSettings(ctx, settings)
+	if err == nil && chSettings.UseServerTimeForRelativeRanges {
+		queryCache.relative = true
+		ds.Interpolator = func(ctx context.Context, query *sqlutil.Query, rawJSON json.RawMessage) (string, error) {
+			// Timestamps after all, if the query cache of the server rejects now().
+			if queryCache.rendersLiteral() {
+				return interpolateMacros(ctx, query, rawJSON)
+			}
+			return interpolateMacrosRelativeToNow(ctx, query, rawJSON)
+		}
+	}
 	// The connection check alone passes for a Single source data source whose table doesn't
-	// exist, so the health check also looks the table up. Invalid settings are left to Connect,
-	// which reports them.
-	if chSettings, err := LoadSettings(ctx, settings); err == nil && chSettings.SingleSourceTable != nil {
+	// exist, so the health check also looks the table up.
+	if err == nil && chSettings.SingleSourceTable != nil {
 		source := chSettings.SingleSourceTable
 		ds.PostCheckHealth = func(ctx context.Context, _ *backend.CheckHealthRequest) *backend.CheckHealthResult {
 			db, err := ds.GetDBFromQuery(ctx, &sqlutil.Query{})
@@ -50,5 +120,5 @@ func newSQLDatasource(ctx context.Context, settings backend.DataSourceInstanceSe
 		}
 	}
 
-	return ds
+	return ds, queryCache
 }

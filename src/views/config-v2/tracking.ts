@@ -65,6 +65,7 @@ export const trackClickhouseConfigV2QuerySettings = (props: {
   rowCapacityHint?: number;
   validateSql?: boolean;
   enableMapKeysDiscovery?: boolean;
+  useServerTimeForRelativeRanges?: boolean;
 }) => {
   reportInteraction('clickhouse_config_v2_query_settings', props);
 };

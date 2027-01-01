@@ -14,6 +14,9 @@ export interface FrameField {
 export interface Frame {
   schema?: {
     fields?: FrameField[];
+    meta?: {
+      executedQueryString?: string;
+    };
   };
   data?: {
     values?: unknown[][];
@@ -56,6 +59,11 @@ export function frames(body: QueryDataBody | null, refId = 'A'): Frame[] {
 /** The first frame's column-major values, or [] when absent. */
 export function frameValues(body: QueryDataBody | null, refId = 'A'): unknown[][] {
   return frames(body, refId)[0]?.data?.values ?? [];
+}
+
+/** The SQL the backend ran for the first frame, with the macros expanded, or '' when absent. */
+export function executedSql(body: QueryDataBody | null, refId = 'A'): string {
+  return frames(body, refId)[0]?.schema?.meta?.executedQueryString ?? '';
 }
 
 /** The first frame's schema fields, or [] when absent. */

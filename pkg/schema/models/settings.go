@@ -55,6 +55,8 @@ type ClickHouseSettingsJSON struct {
 	EnableSecureSocksProxy bool            `json:"enableSecureSocksProxy,omitempty"`
 	EnableRowLimit         bool            `json:"enableRowLimit,omitempty"`
 
+	UseServerTimeForRelativeRanges bool `json:"useServerTimeForRelativeRanges,omitempty"`
+
 	EnableMapKeysDiscovery bool `json:"enableMapKeysDiscovery,omitempty"`
 	EnableSchemaCache      bool `json:"enableSchemaCache,omitempty"`
 	SchemaCacheTTLSeconds  int  `json:"schemaCacheTTLSeconds,omitempty"`
