@@ -135,6 +135,19 @@ describe('isNumberType', () => {
     expect(isNumberType('JSON(max_dynamic_paths=256, `http.endpoint` String)')).toBe(false);
     expect(isNumberType('json(`ratio` Float64, `total` Decimal(10, 2))')).toBe(false);
   });
+
+  // An Enum type lists its values, which can have "int" in them.
+  it('returns false for Enum types, whatever their values', () => {
+    expect(isNumberType("Enum8('internal' = 1, 'external' = 2)")).toBe(false);
+    expect(isNumberType("Enum16('print' = 1)")).toBe(false);
+    expect(isNumberType("Nullable(Enum8('point' = 1))")).toBe(false);
+    expect(isNumberType("LowCardinality(Nullable(Enum8('interval' = 1)))")).toBe(false);
+  });
+
+  it('returns true for a number type that wraps another type', () => {
+    expect(isNumberType('Nullable(Int64)')).toBe(true);
+    expect(isNumberType('LowCardinality(UInt8)')).toBe(true);
+  });
 });
 
 describe('isJsonType', () => {

@@ -1501,6 +1501,63 @@ describe('getFilters', () => {
     });
   });
 
+  // An Enum type lists its values, and a value such as `internal` or `print` has "int" in it. The column
+  // holds strings all the same, so its values stay quoted.
+  describe('Enum filter whose values have "int" in them', () => {
+    const enumType = "Enum8('internal' = 1, 'external' = 2, 'print' = 3)";
+
+    it.each([enumType, `Nullable(${enumType})`, `LowCardinality(${enumType})`, "Enum16('internal' = 1)"])(
+      'quotes the value for %s',
+      (type) => {
+        const options = {
+          filters: [
+            {
+              condition: 'AND',
+              filterType: 'custom',
+              key: 'direction',
+              operator: FilterOperator.Equals,
+              type,
+              value: 'internal',
+            },
+          ],
+        } as QueryBuilderOptions;
+        expect(_testExports.getFilters(options)).toEqual(`( direction = 'internal' )`);
+      }
+    );
+
+    it.each([FilterOperator.In, FilterOperator.NotIn])('renders the values of a %s filter as a list', (operator) => {
+      const options = {
+        filters: [
+          {
+            condition: 'AND',
+            filterType: 'custom',
+            key: 'direction',
+            operator,
+            type: enumType,
+            value: ['internal', 'print'],
+          },
+        ],
+      } as QueryBuilderOptions;
+      expect(_testExports.getFilters(options)).toEqual(`( direction ${operator} ('internal', 'print') )`);
+    });
+
+    it('leaves the value of a number filter unquoted', () => {
+      const options = {
+        filters: [
+          {
+            condition: 'AND',
+            filterType: 'custom',
+            key: 'port',
+            operator: FilterOperator.Equals,
+            type: 'UInt16',
+            value: 8123,
+          },
+        ],
+      } as QueryBuilderOptions;
+      expect(_testExports.getFilters(options)).toEqual('( port = 8123 )');
+    });
+  });
+
   it('extracts Map value type for mapKey filter with Map(String, String)', () => {
     const options = {
       filters: [
